@@ -116,8 +116,22 @@ npm install</pre>
 <p class="note"><a href="molat-server.html">molat-server</a> covers its routes, tokens and settings.</p>
 </section>
 
+<section id="own-project" class="prose">
+<h2><span class="step-number">4</span>Use Molat in your own project</h2>
+<p>Make the packages as npm would have them, then install them all at once in a folder beside the clone:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="own-project-code" data-js-only hidden>Copy</button></div>
+<pre id="own-project-code">node test-support/release/pack.ts ../molat-packages
+mkdir ../my-notes
+cd ../my-notes
+npm init -y
+npm install vite typescript yjs ../molat-packages/*.tgz</pre>
+</div>
+<p><a href="git-repo-or-obsidian-vault.html#whole-page">Git repo or Obsidian vault</a> has a whole page to put there. After you update the clone, make the packages again, delete <code>node_modules/@molat</code> and <code>package-lock.json</code> in your project, and install again: the version number doesn't change yet, so npm would keep the old ones.</p>
+</section>
+
 <section id="check" class="prose">
-<h2><span class="step-number">4</span>Check a change</h2>
+<h2><span class="step-number">5</span>Check a change</h2>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-43" data-js-only hidden>Copy</button></div>
 <pre id="code-43">npm run typecheck
@@ -137,6 +151,7 @@ npx vitest run packages/engine</pre>
 <a href="#install">Clone and install</a>
 <a href="#playground">Open the playground</a>
 <a href="#server">Start molat-server</a>
+<a href="#own-project">Use it in your project</a>
 <a href="#check">Check a change</a>
 </nav>
 </aside>

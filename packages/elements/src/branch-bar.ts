@@ -158,7 +158,7 @@ export class MolatBranchBar extends ElementBase {
       `<div class="molat-branch-bar" role="group" aria-label="Branch">
         <span class="molat-branch-name">${branchIcon}<span class="molat-visually-hidden">Branch: </span><span data-slot="name"></span></span>
         <ui-popover>
-          <ui-popover-trigger><button type="button" class="molat-button molat-branch-trigger"></button></ui-popover-trigger>
+          <ui-popover-trigger><button type="button" class="molat-button molat-branch-trigger">Start a branch</button></ui-popover-trigger>
           <ui-popover-content class="molat-popup molat-branch-content" side="bottom" align="start" side-offset="6" collision-padding="8" hidden>
             <ui-popover-title class="molat-branch-title"></ui-popover-title>
             <ui-popover-description class="molat-branch-explanation"></ui-popover-description>

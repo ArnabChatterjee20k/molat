@@ -55,6 +55,8 @@ npm run dev -w @molat/playground
 
 The playground (http://localhost:5199, or [hosted](https://arnabchatterjee20k.github.io/molat/playground/)) opens on two editors side by side, each with its toolbar, bubble menu and slash menu, editing one document through Yjs: type in one and the other follows. `editing.html` is the bare view on the engine, which the browser tests use.
 
+To use Molat in a project of your own, make its packages from the clone and install them there: [step 4 of the setup](site/setup.md#4-use-molat-in-your-own-project).
+
 To run the collaboration server with Postgres and MinIO:
 
 ```bash

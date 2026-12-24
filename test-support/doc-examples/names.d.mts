@@ -65,6 +65,7 @@ declare global {
   const connectBackend: typeof syncBackend.connectBackend;
   const opened: syncBackend.OpenedDocument;
   const documentId: string;
+  function saveNow(): Promise<void>;
 
   // Collaboration.
   const ydoc: Y.Doc;

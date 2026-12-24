@@ -156,6 +156,114 @@ const documents = createGitHubStore({
 </ul>
 </section>
 
+<section id="whole-page" class="prose">
+<h2>A whole page, from an empty folder</h2>
+<p>Install the packages as in <a href="quick-start.html#own-project">the quick start</a>. Make a fine-grained token for the one repository, with Contents read and write, and Pull requests read and write to propose changes. Then add <code>index.html</code> and <code>main.ts</code>, with your own repository's names in them, run <code>npx vite</code> and open the address it prints.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">index.html</span><button type="button" class="copy-button" data-copy-target="whole-page-html" data-js-only hidden>Copy</button></div>
+<pre id="whole-page-html">&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+  &lt;meta charset="utf-8" /&gt;
+  &lt;title&gt;Notes&lt;/title&gt;
+  &lt;p id="status" role="status"&gt;Opening…&lt;/p&gt;
+  &lt;button id="open-theirs" hidden&gt;Open theirs&lt;/button&gt;
+  &lt;molat-branch-bar&gt;&lt;/molat-branch-bar&gt;
+  &lt;molat-toolbar&gt;&lt;/molat-toolbar&gt;
+  &lt;molat-editor&gt;&lt;/molat-editor&gt;
+  &lt;molat-history-panel&gt;&lt;/molat-history-panel&gt;
+  &lt;script type="module" src="/main.ts"&gt;&lt;/script&gt;
+&lt;/html&gt;</pre>
+</div>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">main.ts</span><button type="button" class="copy-button" data-copy-target="whole-page-code" data-js-only hidden>Copy</button></div>
+<pre id="whole-page-code">import "@molat/elements";
+import "@molat/elements/styles.css";
+import { createGitHubStore } from "@molat/backend-git/github";
+import type { Actor } from "@molat/engine";
+import { connectBackend } from "@molat/sync/backend";
+
+const actor: Actor = { kind: "user", id: "ann" }; // the commits' author
+const branch = "ann/setup";                       // saves go here, so main stays as it is
+const documentId = "guides/setup";                // docs/guides/setup.md
+
+const documents = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch,
+  folder: "docs",
+  token: () =&gt; (sessionStorage.token ??= prompt("GitHub token") ?? ""),
+  actor,
+  mergeOutsideEdits: true, // what others push to other paragraphs is merged
+});
+
+const status = document.querySelector("#status")!;
+
+async function openDocument() {
+  await documents.startBranch("main"); // does nothing when the branch is there
+  const opened = await connectBackend({ identity: { actor }, documents }, documentId, document.querySelector("molat-editor")!, { saveAfterMs: 10_000 });
+  // A backend that only has `documents` always opens as "saved".
+  if (opened.kind !== "saved") throw new Error(`opened as ${opened.kind}`);
+  return opened;
+}
+
+const opened = await openDocument().catch((error: Error) =&gt; {
+  status.textContent = `Can't open the document: ${error.message}`;
+  delete sessionStorage.token; // asks again after a reload
+  throw error;
+});
+document.querySelector("molat-toolbar")!.controller = opened.editor;
+
+/** Saves now, or throws the reason it can't. */
+async function saveNow() {
+  await opened.save();
+  if (opened.status !== "saved") throw opened.error?.cause ?? new Error("The last edits aren't saved.");
+}
+
+const openTheirs = document.querySelector&lt;HTMLButtonElement&gt;("#open-theirs")!;
+openTheirs.addEventListener("click", () =&gt; location.reload());
+
+const history = document.querySelector("molat-history-panel")!;
+history.documentId = documentId;
+history.history = {
+  listHistory: documents.listHistory,
+  loadAt: documents.loadAt,
+  async restore(id, commit) {
+    await saveNow(); // so what was typed is a version too
+    const newest = await documents.load(id);
+    return documents.restore(id, commit, newest?.version ?? null);
+  },
+};
+history.addEventListener("molat-history-restore", () =&gt; location.reload());
+
+document.querySelector("molat-branch-bar")!.branch = {
+  name: branch,
+  into: "main",
+  async propose(title) {
+    await saveNow();
+    return documents.openPullRequest("main", { title });
+  },
+};
+
+let shown = "";
+function show() {
+  const { status: saving, error, conflict } = opened;
+  status.textContent = conflict ? `Someone else changed the same text. Yours is kept as ${conflict.draftId}.` : error ? `Not saved: ${error.message}` : saving;
+  openTheirs.hidden = !conflict;
+  if (saving === "saved" &amp;&amp; shown !== "saved") void history.refresh();
+  shown = saving;
+}
+opened.onChange(show);
+show();</pre>
+</div>
+<ul>
+<li><strong>Saving.</strong> Ten seconds after the last edit there is a commit on <code>ann/setup</code>. The first one also adds the block ids.</li>
+<li><strong>Offline.</strong> An edit made offline says "Not saved" and is saved when the connection is back, also after a reload. Opening a document needs the connection.</li>
+<li><strong>Someone else changed the same paragraph.</strong> Their version stays in the file, and yours is kept as a file <code>draft-….md</code> in the folder, where further edits go too. "Open theirs" loads the page again.</li>
+<li><strong>Whose token?</strong> The page holds the user's own token, so only run it where every script on the page is yours. <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/examples/backends/github/README.md">The example's README</a> says how an app with accounts does it.</li>
+<li><strong>With <code>tsc</code></strong>, set <code>"types": ["vite/client"]</code> in <code>tsconfig.json</code>, which tells it about the stylesheet.</li>
+</ul>
+</section>
+
 <section id="errors" class="prose">
 <h2>Errors and rate limits</h2>
 <p>Every failure in GitHub mode is a <code>BackendError</code>.</p>

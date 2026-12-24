@@ -73,10 +73,11 @@ const documents = createGitHubStore({
   folder: "docs",                    // optional: documents live below this folder
   token: () => installationToken(),  // or a fixed token string
   actor: { kind: "user", id: "ann" },
+  mergeOutsideEdits: true,           // optional: see "Edits made outside the editor"
 });
 ```
 
-To put it behind the editor, with the commits in a history panel:
+To put it behind the editor:
 
 ```ts
 import { connectBackend } from "@molat/sync/backend";
@@ -85,7 +86,7 @@ const backend = { identity: { actor }, documents };
 const opened = await connectBackend(backend, "guides/setup", document.querySelector("molat-editor")!, { saveAfterMs: 10_000 });
 ```
 
-[`examples/backends/github`](../examples/backends/github/README.md) is a whole page that does this, with a small vault to try it on.
+[A whole page](#a-whole-page-from-an-empty-folder) is below, and [`examples/backends/github`](../examples/backends/github/README.md) is a bigger one, with a small vault to try it on.
 
 - **The token** is a fine-grained personal access token or a GitHub App installation token with Contents read and write on that one repository. Pass a function to hand the store a fresh token as the old one expires: it is called before every request. The token goes only in the `Authorization` header, only to the API's own origin, and never into an error message.
 - **One commit per pause.** GitHub limits how many writes a token may make in an hour, so save some seconds after the last edit (`saveAfterMs`), not one.
@@ -94,6 +95,123 @@ const opened = await connectBackend(backend, "guides/setup", document.querySelec
 - **Merging** works as on disk, with the same `mergeOutsideEdits`. The text the editor loaded is the blob its version names, read with `GET /repos/{owner}/{repo}/git/blobs/{version}` when the store doesn't have it in memory.
 - **History.** `listHistory` reads the commits API (at most 100 entries), `loadAt` and `restore` work as on disk, and `listDocuments()` lists the Markdown files in `folder`.
 - **Commits** have the actor as author and the token's owner as committer, so an App's commits are signed by GitHub.
+
+### A whole page, from an empty folder
+
+Molat isn't on npm yet, so make its packages from a clone first ([step 4 of the setup](../site/setup.md#4-use-molat-in-your-own-project)). Then, in a new folder beside the clone:
+
+```bash
+npm init -y
+npm install vite typescript yjs ../molat-packages/*.tgz
+```
+
+Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for the one repository, with **Contents: Read and write**, and **Pull requests: Read and write** to propose changes. Then add two files. `index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Notes</title>
+  <p id="status" role="status">Opening…</p>
+  <button id="open-theirs" hidden>Open theirs</button>
+  <molat-branch-bar></molat-branch-bar>
+  <molat-toolbar></molat-toolbar>
+  <molat-editor></molat-editor>
+  <molat-history-panel></molat-history-panel>
+  <script type="module" src="/main.ts"></script>
+</html>
+```
+
+`main.ts`, with your own repository's names in it:
+
+```ts
+import "@molat/elements";
+import "@molat/elements/styles.css";
+import { createGitHubStore } from "@molat/backend-git/github";
+import type { Actor } from "@molat/engine";
+import { connectBackend } from "@molat/sync/backend";
+
+const actor: Actor = { kind: "user", id: "ann" }; // the commits' author
+const branch = "ann/setup";                       // saves go here, so main stays as it is
+const documentId = "guides/setup";                // docs/guides/setup.md
+
+const documents = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch,
+  folder: "docs",
+  token: () => (sessionStorage.token ??= prompt("GitHub token") ?? ""),
+  actor,
+  mergeOutsideEdits: true, // what others push to other paragraphs is merged
+});
+
+const status = document.querySelector("#status")!;
+
+async function openDocument() {
+  await documents.startBranch("main"); // does nothing when the branch is there
+  const opened = await connectBackend({ identity: { actor }, documents }, documentId, document.querySelector("molat-editor")!, { saveAfterMs: 10_000 });
+  // A backend that only has `documents` always opens as "saved".
+  if (opened.kind !== "saved") throw new Error(`opened as ${opened.kind}`);
+  return opened;
+}
+
+const opened = await openDocument().catch((error: Error) => {
+  status.textContent = `Can't open the document: ${error.message}`;
+  delete sessionStorage.token; // asks again after a reload
+  throw error;
+});
+document.querySelector("molat-toolbar")!.controller = opened.editor;
+
+/** Saves now, or throws the reason it can't. */
+async function saveNow() {
+  await opened.save();
+  if (opened.status !== "saved") throw opened.error?.cause ?? new Error("The last edits aren't saved.");
+}
+
+const openTheirs = document.querySelector<HTMLButtonElement>("#open-theirs")!;
+openTheirs.addEventListener("click", () => location.reload());
+
+const history = document.querySelector("molat-history-panel")!;
+history.documentId = documentId;
+history.history = {
+  listHistory: documents.listHistory,
+  loadAt: documents.loadAt,
+  async restore(id, commit) {
+    await saveNow(); // so what was typed is a version too
+    const newest = await documents.load(id);
+    return documents.restore(id, commit, newest?.version ?? null);
+  },
+};
+history.addEventListener("molat-history-restore", () => location.reload());
+
+document.querySelector("molat-branch-bar")!.branch = {
+  name: branch,
+  into: "main",
+  async propose(title) {
+    await saveNow();
+    return documents.openPullRequest("main", { title });
+  },
+};
+
+let shown = "";
+function show() {
+  const { status: saving, error, conflict } = opened;
+  status.textContent = conflict ? `Someone else changed the same text. Yours is kept as ${conflict.draftId}.` : error ? `Not saved: ${error.message}` : saving;
+  openTheirs.hidden = !conflict;
+  if (saving === "saved" && shown !== "saved") void history.refresh();
+  shown = saving;
+}
+opened.onChange(show);
+show();
+```
+
+Run `npx vite` and open the address it prints. If `tsc` checks the page too, set `"types": ["vite/client"]` in `tsconfig.json`, which tells it about the stylesheet.
+
+- **Saving.** Ten seconds after the last edit there is a commit on `ann/setup`. The first one also adds the block ids.
+- **Offline.** An edit made offline says "Not saved" and is saved when the connection is back, also after a reload. Opening a document needs the connection: a reload while offline can't show the text, and it comes back with the next one that works.
+- **Someone else changed the same paragraph.** Their version stays in `docs/guides/setup.md`, and yours is kept as a file `draft-….md` in `docs`, where further edits go too. "Open theirs" loads the page again.
+- **Whose token?** The page holds the user's own token, so only run it where every script on the page is yours. [The example's README](../examples/backends/github/README.md#in-an-app-of-your-own) says how an app with accounts does it.
+- **Starting on `main`** and moving to a branch from the page is a little more work: see [the branch bar](#the-branch-bar).
 
 ### A branch and a pull request
 
@@ -168,7 +286,7 @@ panel.addEventListener("molat-history-restore", async (event) => {
 - Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
 - For someone who may only read the document, set a `history` without `restore`: the versions are listed with no Restore buttons.
 
-With `connectBackend`, restore on top of the version the page shows, after a last save: `historyOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does that.
+With `connectBackend` you don't have the version, so leave `panel.version` alone and give the panel a `restore` that finds it, as [the whole page](#a-whole-page-from-an-empty-folder) does. `historyOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) also refuses when someone pushed a version the page hasn't shown.
 
 ## The branch bar
 
@@ -184,7 +302,7 @@ bar.branch = {
   name: "ann/setup-guide",      // the store's branch: the one the document is saved to
   into: "main",                 // the branch others read
   async propose(title) {
-    await opened.save();        // and check that it succeeded
+    await saveNow();            // from the whole page above: throws when it isn't saved
     return documents.openPullRequest("main", { title });
   },
 };
