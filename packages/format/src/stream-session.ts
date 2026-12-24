@@ -139,8 +139,10 @@ class Session implements StreamSession {
   #unplaced: Definition[] = [];
   /** Whether some block went in as plain text, because the document refused it. */
   #hasPlainText = false;
-  /** Blocks that someone joined to another: their text is still there. */
-  readonly #joined = new Set<BlockId>();
+  /** Blocks that someone joined to another, which has their text now. */
+  readonly #joined = new Map<BlockId, BlockId>();
+  /** For text that an image parted from its line: the block of the line. It has that text when the edit wasn't made, or was undone. */
+  readonly #partedFrom = new Map<BlockId, BlockId>();
   /** Whether the edit being applied is this session's own. */
   #isApplying = false;
   readonly #stopFollowing: () => void;
@@ -247,7 +249,7 @@ class Session implements StreamSession {
   /** Follows someone else's edit. */
   #follow(ops: readonly Operation[]): void {
     this.#inserted.follow(ops);
-    for (const op of ops) if (op.type === "merge_block") this.#joined.add(op.blockId);
+    for (const op of ops) if (op.type === "merge_block") this.#joined.set(op.blockId, op.intoBlockId);
     if (!this.#hasSuggested || this.state !== "streaming") return;
     const takesOut = ops.some((op) => {
       if (op.type === "remove_inline") return op.removed !== undefined && holdsSuggestion({ id: op.blockId, type: "", content: op.removed }, this.#suggestion);
@@ -313,7 +315,8 @@ class Session implements StreamSession {
       for (const edit of edits) {
         const planned = planEdit(doc, edit, isInUse);
         // A block that went in as plain text has another id. One that someone removed needs no address.
-        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#joined.has(id)) : planned.state === "changed") lost.push(edit);
+        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#joined.has(id) || this.#isTextInLine(id)) : planned.state === "changed") lost.push(edit);
+        if (edit.type === "blocks") this.#noteParted(edit.before, edit.after);
         if (planned.state !== "possible") continue;
         if (planned.replaces) replacements.push({ ops: planned.ops, replaces: planned.replaces });
         else append(contentOps, planned.ops);
@@ -336,6 +339,28 @@ class Session implements StreamSession {
     const atTop = replacements.filter(({ replaces: { parentId } }) => parentId === null);
     if (atTop.length > 0) this.#noteReplaced(atTop.map(({ replaces: replaced }) => ({ ...replaced, after: replaced.after.map((block) => (held && findBlock(held, block.id)) || block) })));
     return unplaced;
+  }
+
+  #noteParted(before: readonly Block[], after: readonly Block[]): void {
+    const line = after.find(({ id, content }) => content && before.some((block) => block.id === id));
+    if (line) for (const { id, content } of after) if (content && !before.some((block) => block.id === id)) this.#partedFrom.set(id, this.#partedFrom.get(line.id) ?? line.id);
+  }
+
+  /** Whether text that an image was to part from its line is still in it, with a link as it was written. */
+  #isTextInLine(id: BlockId): boolean {
+    const line = this.#partedFrom.get(id);
+    const content = line === undefined ? undefined : findBlock(this.#controller.doc, line)?.content;
+    return content?.some((inline) => "text" in inline && inline.text.includes("[")) ?? false;
+  }
+
+  /** The block that has the text of this one: another when someone joined them. */
+  #withText(id: BlockId): BlockId {
+    const seen = new Set<BlockId>();
+    for (let into = this.#joined.get(id); into !== undefined && !seen.has(id) && !findBlock(this.#controller.doc, id); into = this.#joined.get(id)) {
+      seen.add(id);
+      id = into;
+    }
+    return id;
   }
 
   #noteReplaced(replaced: readonly ReplacedBlocks[]): void {
@@ -412,7 +437,7 @@ class Session implements StreamSession {
     if (blocks.length > 0) {
       let index = 0;
       if (this.#after !== null) {
-        const top = topIndexOf(doc, this.#after) ?? this.#besideAfter.flatMap((id) => topIndexOf(doc, id) ?? []).at(-1);
+        const top = topIndexOf(doc, this.#withText(this.#after)) ?? this.#besideAfter.flatMap((id) => topIndexOf(doc, id) ?? []).at(-1);
         if (top === undefined) return fail("block_not_found", "The block the answer was being inserted after is gone.", "Cancel the stream and start it again.", { blockId: this.#after });
         index = top + 1;
         previous = doc.blocks[top]!.id;

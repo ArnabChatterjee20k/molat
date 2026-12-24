@@ -221,7 +221,7 @@ describe("a link whose text someone changed before its definition came", () => {
     expect(linesOf(finish(streaming))).toEqual(["One.", "Two."]);
   });
 
-  test.each(["Pic ![x][a] and [guide][b].", "[guide][b] and ![x][a]", "![x][a] and [guide][b].", "**Pic** ![x][a] and [guide][b]."])("shows each address that comes for %s", (line) => {
+  test.each(["Pic ![x][a] and [guide][b].", "[guide][b] and ![x][a]", "See [guide][b], then ![x][a] here.", "See [guide][b], then ![x][a] **here** and ![y][a] there.", "![x][a] and [guide][b].", "**Pic** ![x][a] and [guide][b]."])("shows each address that comes for %s", (line) => {
     for (const change of ["typing", "undo"]) {
       const streaming = setup();
       const { editor, session } = streaming;
@@ -245,6 +245,20 @@ describe("a link whose text someone changed before its definition came", () => {
     expect(editor.run("deleteBackward").ok).toBe(true);
     push(session, `[b]: ${address}\n\n`);
     expect(linesOf(finish(streaming))).toEqual(["One.See [guide][b].", "Two.", `[b]: ${address}<${address}>`]);
+  });
+
+  test.each([
+    ["the definition", `[b]: ${address}\n\n`, ["One.See [guide][b].", `[b]: ${address}<${address}>`]],
+    ["more text", "Two.\n\nThree.\n\n", ["One.See [guide][b].", "Two.", "Three."]],
+  ])("goes on with %s after they joined the last line to the one before", (_name, rest, expected) => {
+    const streaming = setup();
+    const { editor, session } = streaming;
+    push(session, "One.\n\nSee [guide][b].\n\n");
+    const caret = { blockId: session.blockIds[1]!, offset: 0 };
+    expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: caret, head: caret } }).ok).toBe(true);
+    expect(editor.run("deleteBackward").ok).toBe(true);
+    push(session, rest);
+    expect(linesOf(finish(streaming))).toEqual(expected);
   });
 
   test("nothing is shown for an unsafe address", () => {
