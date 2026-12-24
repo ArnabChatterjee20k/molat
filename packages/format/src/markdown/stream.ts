@@ -1,4 +1,4 @@
-import { createBlockId, ok, TOGGLE } from "@molat/engine";
+import { createBlockId, ok, TOGGLE, withOwnColumns } from "@molat/engine";
 import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { mayOpenMath, settlesMath } from "./math-span.ts";
@@ -397,5 +397,5 @@ function withFreshIds(block: Block, issued: Set<BlockId>, isIdTaken: ((id: Block
   const id = createBlockId((candidate) => issued.has(candidate) || (isIdTaken?.(candidate) ?? false));
   issued.add(id);
   const { children, ...rest } = block;
-  return children ? { ...rest, id, children: children.map((child) => withFreshIds(child, issued, isIdTaken)) } : { ...rest, id };
+  return children ? { ...rest, id, children: withOwnColumns(block, children.map((child) => withFreshIds(child, issued, isIdTaken))) } : { ...rest, id };
 }

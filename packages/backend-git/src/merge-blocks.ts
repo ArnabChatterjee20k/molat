@@ -1,5 +1,5 @@
 // A three-way merge of documents at block granularity, by block id, inside containers too. Pure data in, data out: no file system, no git.
-import { defaultSchemaSpec, MAX_BLOCK_DEPTH, MAX_TABLE_COLUMNS, tableGrid, type Block, type BlockId, type Doc, type SchemaSpec, type TableProblem } from "@molat/engine";
+import { defaultSchemaSpec, MAX_BLOCK_DEPTH, MAX_TABLE_COLUMNS, tableGrid, withOwnColumns, type Block, type BlockId, type Doc, type SchemaSpec, type TableProblem } from "@molat/engine";
 
 /** The most blocks, nested ones included, a document may have to be merged. */
 export const maxMergeBlocks = 100_000;
@@ -360,7 +360,7 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc, schema: SchemaSp
     }
   };
   // The tree's depth is capped by `idsInTree`, so this recursion is too.
-  const withNewIds = (block: Block): Block => ({ ...block, id: unusedId(block.id), ...(block.children ? { children: block.children.map(withNewIds) } : {}) });
+  const withNewIds = (block: Block): Block => ({ ...block, id: unusedId(block.id), ...(block.children ? { children: withOwnColumns(block, block.children.map(withNewIds)) } : {}) });
 
   const kept = new Map<BlockId, Block>();
   const copies = new Map<BlockId, Block>();

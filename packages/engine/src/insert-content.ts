@@ -26,7 +26,7 @@ import {
   moveLineEnd,
   removeEmptied,
 } from "./suggest.ts";
-import { isTableStructureType } from "./table.ts";
+import { isTableStructureType, withOwnColumns } from "./table.ts";
 import { outermostUnknownBlock } from "./unknown.ts";
 
 /** Most blocks, counting nested ones, a slice (or the lines of one inserted text) may hold: about what one shared document can. */
@@ -168,7 +168,7 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false
   if (sourceSpec.kind === "text") return { id, type, ...attrs, content: fitContent(d, source.content ?? [], schema.blocks.get(type), true, isMoved), ...extra };
   if (sourceSpec.kind === "container") {
     const children = (source.children ?? []).map((child) => cloneBlock(d, used, child, isMoved));
-    return { id, type, ...attrs, children: source.type === "table" ? withNewColumns(source.children ?? [], children) : children, ...extra };
+    return { id, type, ...attrs, children: withOwnColumns(source, children), ...extra };
   }
   return { id, type, ...attrs, ...extra };
 }
@@ -179,30 +179,8 @@ function cloneUnknown(d: Draft, used: Set<BlockId>, { suggestion: _, ...source }
     ...source,
     id: freshId(d, used),
     ...(source.content ? { content: source.content.map((inline) => (inline.marks ? withMarks(inline, inline.marks.filter((mark) => !isReviewMark(mark.type))) : inline)) } : {}),
-    ...(source.children ? { children: source.children.map((child) => cloneUnknown(d, used, child)) } : {}),
+    ...(source.children ? { children: withOwnColumns(source, source.children.map((child) => cloneUnknown(d, used, child))) } : {}),
   };
-}
-
-/**
- * A cloned table's rows with each cell's `column` attr pointing at the clone of the column it named.
- * A cell naming a column the table doesn't have loses the attr, so it takes the next free slot.
- */
-function withNewColumns(sources: readonly Block[], clones: readonly Block[]): Block[] {
-  const columnIds = new Map<string, BlockId>();
-  sources.forEach((source, i) => {
-    // The first of two columns with one id is the one a table's grid uses.
-    if (source.type === "table_column" && !columnIds.has(source.id)) columnIds.set(source.id, clones[i]!.id);
-  });
-  if (columnIds.size === 0) return [...clones];
-  const retarget = (cell: Block): Block => {
-    const old = cell.attrs?.column;
-    if (old === undefined) return cell;
-    const { column: _dropped, ...rest } = cell.attrs!;
-    const next = typeof old === "string" ? columnIds.get(old) : undefined;
-    const attrs = next === undefined ? rest : { ...rest, column: next };
-    return { ...cell, attrs };
-  };
-  return clones.map((clone) => (clone.type === "table_row" && clone.children ? { ...clone, children: clone.children.map(retarget) } : clone));
 }
 
 /** The text of a slice's text blocks in reading order, one line each, for places that hold only plain text. */
