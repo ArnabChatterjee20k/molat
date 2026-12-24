@@ -27,10 +27,15 @@ export class InsertedBlocks {
     if (inserted) this.#blocks.set(block.id, { ...inserted, block });
   }
 
-  /** Notes that the session put other blocks in the place of ones that were untouched. */
+  /** Notes that the session put other blocks in the place of ones that were untouched. Those with the same id stayed. */
   replace(changes: readonly { readonly before: readonly BlockId[]; readonly after: readonly Block[] }[]): void {
-    /** For each last block that went, what blocks after it come after now. */
-    const moved = new Map<BlockId, BlockId | null>();
+    /** For each last block of the ones before, what the block after it comes after now. */
+    const lastOf = new Map<BlockId, BlockId | null>();
+    for (const { before, after } of changes) lastOf.set(before[before.length - 1]!, after[after.length - 1]?.id ?? this.#blocks.get(before[0]!)?.previous ?? null);
+    for (const [id, inserted] of this.#blocks) {
+      const previous = inserted.previous === null ? undefined : lastOf.get(inserted.previous);
+      if (previous !== undefined && previous !== inserted.previous) this.#blocks.set(id, { ...inserted, previous });
+    }
     for (const { before, after } of changes) {
       let previous = this.#blocks.get(before[0]!)?.previous ?? null;
       for (const id of before) this.#blocks.delete(id);
@@ -38,12 +43,6 @@ export class InsertedBlocks {
         this.add(block, previous);
         previous = block.id;
       }
-      moved.set(before[before.length - 1]!, previous);
-    }
-    for (const [id, inserted] of this.#blocks) {
-      let { previous } = inserted;
-      while (previous !== null && moved.has(previous)) previous = moved.get(previous)!;
-      if (previous !== inserted.previous) this.#blocks.set(id, { ...inserted, previous });
     }
   }
 

@@ -154,7 +154,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
   let heldLength = 0;
 
   const readPart = (text: string, reading: PartReading) =>
-    readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] }, { isInserted, definitionsOf: reading.definitionsOf });
+    readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] }, { isInserted, definitionsOf: reading.definitionsOf, continued: reading.continued });
   const references = new StreamReferences({
     canRevise: isInserted,
     read: readPart,
@@ -205,7 +205,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
       else if (list === -1) out.items.push(fresh);
       else out.blocks[list] = withItem(out.blocks[list]!, fresh);
     }
-    references.note(text, given.slice(0, items.length), given.slice(items.length), reading);
+    references.note(text, given.slice(0, items.length), given.slice(items.length), [...items, ...starts], reading);
     return null;
   };
 

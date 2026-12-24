@@ -23,6 +23,8 @@ export interface Draft {
   extra?: Extra;
   /** For a line a custom block took: the paragraph it stays when the block's attrs or place don't fit the schema. */
   asText?: Draft;
+  /** Set when the block before it is from the same line of text: an image, or what comes after one. */
+  isContinued?: boolean;
 }
 
 export interface ReadOptions {
@@ -200,7 +202,7 @@ function anchorTableCells(drafts: readonly Draft[]): void {
  * Gives every draft an id, makes the drafts fit the schema, and returns the blocks. When nothing is left, that is one
  * empty block of the default type, as the engine refuses a document without blocks; none for `isPart`, a piece of a document.
  */
-export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false): Block[] {
+export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false, continued?: Set<BlockId>): Block[] {
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
@@ -248,6 +250,7 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     }
     if (hasAttrs(draft.extra)) block.extra = draft.extra;
     if (draft.suggestion) block.suggestion = draft.suggestion;
+    if (draft.isContinued) continued?.add(block.id);
     return block;
   };
   return fitted.map((draft) => build(draft));
@@ -517,6 +520,7 @@ function fitBlockOnce(draft: Draft, allowed: readonly string[] | null, schema: S
   if (draft.id !== undefined) fitted.id = draft.id;
   if (hasAttrs(draft.extra)) fitted.extra = draft.extra;
   if (draft.suggestion) fitted.suggestion = draft.suggestion;
+  if (draft.isContinued) fitted.isContinued = true;
   const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
   if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {

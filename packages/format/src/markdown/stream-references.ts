@@ -22,7 +22,10 @@ const REREADS_PER_CHARACTER = 4;
 /** A change to blocks a part gave before. It may be made only while they are as `before` says. */
 export type BlockEdit =
   | { readonly type: "content"; readonly blockId: BlockId; readonly blockType: string; readonly before: readonly Inline[]; readonly after: readonly Inline[] }
-  /** These neighbours become others: a paragraph with only an image is an image block once its address is known. */
+  /**
+   * These neighbours become others, as an image in a line is a block of its own once its address is known. The ones with
+   * the same id stay, with other content.
+   */
   | { readonly type: "blocks"; readonly parentId: BlockId | null; readonly before: readonly Block[]; readonly after: readonly Block[] };
 
 export interface Revision {
@@ -38,6 +41,8 @@ export interface PartReading {
   readonly missing: Set<string>;
   /** The definitions in the part. */
   found: ReadonlyMap<string, Definition>;
+  /** The blocks read that are from the same line of text as the block before them. */
+  readonly continued: Set<BlockId>;
 }
 
 interface KeptText {
@@ -45,6 +50,8 @@ interface KeptText {
   /** The blocks it gave, with their ids: further items of a list, then blocks. */
   items: readonly Block[];
   blocks: readonly Block[];
+  /** Those of them that are from the same line of text as the block before them. */
+  readonly continued: Set<BlockId>;
   missing: ReadonlySet<string>;
 }
 
@@ -81,6 +88,7 @@ export class StreamReferences {
     const reading: PartReading = {
       missing: new Set(),
       found: new Map(),
+      continued: new Set(),
       definitionsOf: (own) => {
         reading.found = own;
         return {
@@ -96,15 +104,15 @@ export class StreamReferences {
     return reading;
   }
 
-  /** Notes a part that was read, and the blocks it gave. */
-  note(text: string, items: readonly Block[], blocks: readonly Block[], { found, missing }: PartReading): void {
+  /** Notes a part that was read, and the blocks it gave: `items` and `blocks`, which are those `read` with ids of their own. */
+  note(text: string, items: readonly Block[], blocks: readonly Block[], read: readonly Block[], { found, missing, continued }: PartReading): void {
     this.#allowance += text.length * REREADS_PER_CHARACTER;
     for (const definition of found.values()) this.#define(definition);
     if (missing.size === 0) return;
     if (this.#options.canRevise && this.#keptLength + text.length <= MAX_KEPT_LENGTH) {
       this.#keptLength += text.length;
       // A list may get more items, which its own text doesn't have.
-      const kept: KeptText = { text, items, blocks: blocks.map((block) => (block.children ? { ...block, children: [...block.children] } : block)), missing: new Set() };
+      const kept: KeptText = { text, items, blocks: blocks.map((block) => (block.children ? { ...block, children: [...block.children] } : block)), continued: idsAt(continued, read, [...items, ...blocks]), missing: new Set() };
       this.#waitFor(kept, missing);
       return;
     }
@@ -177,44 +185,50 @@ export class StreamReferences {
     if (items.length !== kept.items.length) return null;
     const added = countBlocks(items) + countBlocks(starts) - countBlocks(kept.items) - countBlocks(kept.blocks);
     if (added > 0 && !this.#options.addBlocks(added)) return null;
-    const edits: BlockEdit[] = [];
-    kept.items = items.map((item, i) => this.#pair(kept.items[i]!, item, edits));
-    kept.blocks = this.#align(kept.blocks, starts, null, edits);
-    return edits;
+    const revising: Revising = { edits: [], before: kept.continued, after: reading.continued };
+    kept.items = items.map((item, i) => this.#pair(kept.items[i]!, item, revising));
+    kept.blocks = this.#align(kept.blocks, starts, null, revising);
+    return revising.edits;
   }
 
   /** Collects the edits that turn `before` into `after`, and returns `after` with the ids it then has. */
-  #align(before: readonly Block[], after: readonly Block[], parentId: BlockId | null, edits: BlockEdit[]): readonly Block[] {
-    // A link or image only changes the text blocks and images around it, so the lists, quotes and tables are the same ones.
-    const holders = after.flatMap((block, i) => (block.children ? [i] : []));
-    const held = before.flatMap((block, i) => (block.children ? [i] : []));
-    if (held.length !== holders.length || !held.every((at, i) => isSameKind(before[at]!, after[holders[i]!]!))) return this.#alignBetween(before, after, parentId, edits);
+  #align(before: readonly Block[], after: readonly Block[], parentId: BlockId | null, revising: Revising): readonly Block[] {
+    if (isAllSameKind(before, after)) return before.map((block, i) => this.#pair(block, after[i]!, revising));
+    // A link or image only changes the line it is in, so the lines are the same ones.
+    const lines = linesOf(before, revising.before);
+    const read = linesOf(after, revising.after);
+    if (lines.length !== read.length) return this.#alignLine(before, after, parentId, revising);
     const aligned: Block[] = [];
-    for (let i = 0; i <= held.length; i++) {
-      const [from, start] = i === 0 ? [0, 0] : [held[i - 1]! + 1, holders[i - 1]! + 1];
-      append(aligned, this.#alignBetween(before.slice(from, held[i]), after.slice(start, holders[i]), parentId, edits));
-      if (i < held.length) aligned.push(this.#pair(before[held[i]!]!, after[holders[i]!]!, edits));
-    }
+    lines.forEach((line, i) => append(aligned, this.#alignLine(line, read[i]!, parentId, revising)));
     return aligned;
   }
 
-  #alignBetween(before: readonly Block[], after: readonly Block[], parentId: BlockId | null, edits: BlockEdit[]): readonly Block[] {
-    if (before.length === after.length && before.every((block, i) => isSameKind(block, after[i]!))) return before.map((block, i) => this.#pair(block, after[i]!, edits));
-    const most = Math.min(before.length, after.length);
-    let start = 0;
-    while (start < most && isSameBlock(before[start]!, after[start]!)) start++;
-    let end = 0;
-    while (end < most - start && isSameBlock(before[before.length - 1 - end]!, after[after.length - 1 - end]!)) end++;
-    const replaced = before.slice(start, before.length - end);
-    const fresh = after.slice(start, after.length - end).map(this.#options.withFreshIds);
-    edits.push({ type: "blocks", parentId, before: replaced, after: fresh });
-    return [...before.slice(0, start), ...fresh, ...before.slice(before.length - end)];
+  #alignLine(before: readonly Block[], after: readonly Block[], parentId: BlockId | null, revising: Revising): readonly Block[] {
+    if (isAllSameKind(before, after)) return before.map((block, i) => this.#pair(block, after[i]!, revising));
+    // Someone may be in the line's text, so its block stays, and images go in beside it. Of text that an image parts,
+    // the last piece stays in the block: that is where people go on typing. An image gives way when text needs its place.
+    const aligned: Block[] = [];
+    let last = before.length - 1;
+    for (let i = after.length - 1; i >= 0; i--) {
+      const block = after[i]!;
+      let at = last;
+      if (block.content) while (at >= 0 && !before[at]!.content) at--;
+      const held = before[at];
+      if (held && !held.children && isSameKind(held, block)) {
+        aligned.push(block.content ? { ...held, content: block.content } : held);
+        last = at - 1;
+      } else aligned.push(this.#options.withFreshIds(block));
+    }
+    aligned.reverse();
+    aligned.forEach(({ id }, i) => (i === 0 ? revising.before.delete(id) : revising.before.add(id)));
+    revising.edits.push({ type: "blocks", parentId, before, after: aligned });
+    return aligned;
   }
 
-  #pair(before: Block, after: Block, edits: BlockEdit[]): Block {
-    if (before.children && after.children) return { ...before, children: this.#align(before.children, after.children, before.id, edits) };
+  #pair(before: Block, after: Block, revising: Revising): Block {
+    if (before.children && after.children) return { ...before, children: this.#align(before.children, after.children, before.id, revising) };
     if (!before.content || !after.content || isSameValue(before.content, after.content)) return before;
-    edits.push({ type: "content", blockId: before.id, blockType: before.type, before: before.content, after: after.content });
+    revising.edits.push({ type: "content", blockId: before.id, blockType: before.type, before: before.content, after: after.content });
     return { ...before, content: after.content };
   }
 
@@ -225,6 +239,39 @@ export class StreamReferences {
     return unplaced;
   }
 }
+
+/** Kept text being read again: the edits so far, and which blocks are from the same line of text as the one before, then and now. */
+interface Revising {
+  readonly edits: BlockEdit[];
+  readonly before: Set<BlockId>;
+  readonly after: ReadonlySet<BlockId>;
+}
+
+/** The blocks, those from one line of text together. */
+function linesOf(blocks: readonly Block[], continued: ReadonlySet<BlockId>): Block[][] {
+  const lines: Block[][] = [];
+  for (const block of blocks) {
+    if (lines.length > 0 && continued.has(block.id)) lines.at(-1)!.push(block);
+    else lines.push([block]);
+  }
+  return lines;
+}
+
+/** The ids that blocks `ids` names have in `given`, which are the blocks `read` under other ids. */
+function idsAt(ids: ReadonlySet<BlockId>, read: readonly Block[], given: readonly Block[]): Set<BlockId> {
+  const found = new Set<BlockId>();
+  const stack: [readonly Block[], readonly Block[]][] = ids.size > 0 ? [[read, given]] : [];
+  while (stack.length > 0) {
+    const [from, to] = stack.pop()!;
+    from.forEach((block, i) => {
+      if (ids.has(block.id)) found.add(to[i]!.id);
+      if (block.children) stack.push([block.children, to[i]!.children!]);
+    });
+  }
+  return found;
+}
+
+const isAllSameKind = (before: readonly Block[], after: readonly Block[]): boolean => before.length === after.length && before.every((block, i) => isSameKind(block, after[i]!));
 
 /** Attrs without the column of a table cell, which is an id and so differs between two reads. */
 function attrsOf(block: Block): unknown {

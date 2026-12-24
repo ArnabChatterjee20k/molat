@@ -133,6 +133,57 @@ describe("a streamed answer with reference links", () => {
   });
 });
 
+describe("a line with a reference image whose address comes later", () => {
+  const definitions = "[1]: https://example.com/1.png\n[2]: https://example.com/2.png\n[3]: https://example.com/3\n\n";
+  const idOf = (editor: Editor, text: string): string | undefined => {
+    const stack = [...editor.doc.blocks];
+    for (let block = stack.pop(); block; block = stack.pop()) {
+      if (block.content?.some((inline) => "text" in inline && inline.text.includes(text))) return block.id;
+      stack.push(...(block.children ?? []));
+    }
+    return undefined;
+  };
+
+  // Everything at once, so the lines are read together: each has to be matched with what it became.
+  const text = "First line.\n\n![only][1]\n\nonly\n\nSee ![a][1] and ![b][2] here.\n\n![start][1] then [words][3].\n\n**Bold** ![mid][2] and *rest* of it.\n\n# Title ![t][1]\n\n- item ![i][1] one\n\n  ![second][2]\n\n  - nested ![n][2] two\n\n  tail ![t][1]\n- last\n\n> quoted ![q][1]\n\n| A |\n| --- |\n| cell ![c][2] |\n\nEnd.\n\n";
+  const words = ["First", "here", "then", "of it", "Title", "one", "two", "tail", "last", "quoted", "cell", "End"];
+
+  test.each([1, 7, Number.POSITIVE_INFINITY])("keeps the block of every line that has text (pieces of %i)", (size) => {
+    for (const options of [{}, { actor: agent }, { asSuggestion: { author: agent } }]) {
+      const streaming = setup(options);
+      push(streaming.session, text, size);
+      const before = words.map((word) => idOf(streaming.editor, word));
+      expect(before).not.toContain(undefined);
+      push(streaming.session, definitions, size);
+      expect(words.map((word) => idOf(streaming.editor, word))).toEqual(before);
+      expect(shapeOf(finish(streaming))).toEqual(readWhole(text + definitions));
+      expect(streaming.session.blockIds).toEqual(streaming.editor.doc.blocks.slice(1, -1).map(({ id }) => id));
+    }
+  });
+
+  test("gives the images of one line their addresses one by one", () => {
+    const streaming = setup();
+    push(streaming.session, "See ![a][1] and ![b][2] in [here][3].\n\n");
+    const id = idOf(streaming.editor, "See");
+    for (const definition of ["[2]: https://example.com/2.png\n\n", "[3]: https://example.com/3\n\n", "[1]: https://example.com/1.png\n\n"]) {
+      push(streaming.session, definition);
+      expect(idOf(streaming.editor, "here")).toBe(id);
+    }
+    expect(shapeOf(finish(streaming))).toEqual(readWhole(`See ![a][1] and ![b][2] in [here][3].\n\n${definitions}`));
+  });
+
+  test("a cancel after it takes the images out too, and one undo as well", () => {
+    for (const isCancelled of [true, false]) {
+      const { editor, session } = setup();
+      const original = editor.doc;
+      push(session, text);
+      push(session, `${definitions}More.\n\n`);
+      expect((isCancelled ? session.cancel() : editor.run("undo")).ok).toBe(true);
+      expect(editor.doc).toEqual(original);
+    }
+  });
+});
+
 describe("a link whose text someone changed before its definition came", () => {
   /** Types a word at the start of the answer's first block. */
   const type = (editor: Editor, blockId: string): void => {

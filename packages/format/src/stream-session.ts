@@ -301,16 +301,18 @@ class Session implements StreamSession {
     const replacements: { readonly ops: readonly Operation[]; readonly replaces: ReplacedBlocks }[] = [];
     const tops = new Set<BlockId>();
     const unplaced: Definition[] = [];
+    const selection = this.#controller.selection;
+    const isInUse = (id: BlockId): boolean => selection.kind === "text" && (selection.head.blockId === id || selection.anchor.blockId === id);
     for (const { edits, definitions } of revisions) {
       const lost: BlockEdit[] = [];
       for (const edit of edits) {
-        const planned = planEdit(doc, edit);
+        const planned = planEdit(doc, edit, isInUse);
         // A block that went in as plain text has another id. One that someone removed needs no address.
         if (planned.state === "gone" ? this.#hasPlainText : planned.state === "changed") lost.push(edit);
         if (planned.state !== "possible") continue;
         if (planned.replaces) replacements.push({ ops: planned.ops, replaces: planned.replaces });
-        else {
-          append(contentOps, planned.ops);
+        else append(contentOps, planned.ops);
+        if (planned.replaces?.parentId !== null) {
           const top = topIndexOf(doc, edit.type === "content" ? edit.blockId : edit.before[0]!.id);
           if (top !== undefined) tops.add(doc.blocks[top]!.id);
         }
@@ -321,11 +323,13 @@ class Session implements StreamSession {
     const ops = [...contentOps, ...replacements.flatMap((replacement) => replacement.ops)];
     if (ops.length === 0) return unplaced;
     const untouched = [...tops].filter((id) => this.#inserted.isUntouched(doc, id));
-    const written = this.#write(ops);
+    // What someone typed in a line that is only an image now, and arrives later, stays as a line.
+    const written = this.#write(ops, ops.some((op) => op.type === "remove_block"));
     if (!written.ok) return revisions.flatMap(({ definitions }) => definitions);
     const held = this.#docAfterInsert;
     if (held) for (const id of untouched) this.#inserted.update(findBlock(held, id)!);
-    if (replacements.length > 0) this.#noteReplaced(replacements.map(({ replaces: replaced }) => ({ ...replaced, after: replaced.after.map((block) => (held && findBlock(held, block.id)) || block) })));
+    const atTop = replacements.filter(({ replaces: { parentId } }) => parentId === null);
+    if (atTop.length > 0) this.#noteReplaced(atTop.map(({ replaces: replaced }) => ({ ...replaced, after: replaced.after.map((block) => (held && findBlock(held, block.id)) || block) })));
     return unplaced;
   }
 
@@ -430,11 +434,11 @@ class Session implements StreamSession {
   }
 
   /** Applies the operations, as part of the session's undo step when nothing else changed the document since. */
-  #write(ops: readonly Operation[]): Result {
+  #write(ops: readonly Operation[], keepsLateText = false): Result {
     const isSuggesting = this.#isSuggesting();
     const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === this.#controller.doc;
     const before = this.#controller.version;
-    const applied = this.#applyOwn({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}) });
+    const applied = this.#applyOwn({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}), ...(keepsLateText ? { keepsLateText } : {}) });
     if (!applied.ok) return applied;
     if (!isSuggesting && this.blockIds.length > 0 && !joins) this.#isOneStep = false;
     this.#docAfterInsert = this.#controller.version === before + 1 ? this.#controller.doc : null;

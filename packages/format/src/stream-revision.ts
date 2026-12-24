@@ -2,10 +2,13 @@
 import { findBlock, findPlace, INSERTION_MARK, isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Operation, TextRun } from "@molat/engine";
 import { type BlockEdit, isSameBlock } from "./markdown/stream-references.ts";
+import { append } from "./append.ts";
+import { shorteningOps } from "./shortening.ts";
 import { isSameValue } from "./same-value.ts";
 
-/** Blocks at the top level that others take the place of, from `index` on. */
+/** Neighbours that others take the place of, from `index` on. Those with the same id stay. */
 export interface ReplacedBlocks {
+  readonly parentId: BlockId | null;
   readonly index: number;
   readonly before: readonly BlockId[];
   readonly after: readonly Block[];
@@ -19,26 +22,47 @@ export type PlannedEdit =
   /** What it would change isn't in the document. */
   | { readonly state: "gone" };
 
-/** Plans an edit. Of edits planned together, the ones that replace blocks at the top level are to be applied from the last `index` to the first. */
-export function planEdit(doc: Doc, edit: BlockEdit): PlannedEdit {
+/**
+ * Plans an edit. Of edits planned together, the ones that replace blocks are to be applied from the last `index` to the
+ * first. A line that is left without text goes, unless `isInUse` says that someone is in it.
+ */
+export function planEdit(doc: Doc, edit: BlockEdit, isInUse: (id: BlockId) => boolean): PlannedEdit {
   if (edit.type === "content") {
     const block = findBlock(doc, edit.blockId);
     if (!block) return { state: "gone" };
     if (block.type !== edit.blockType || !isSameValue(block.content, edit.before)) return { state: "changed" };
     return { state: "possible", ops: contentOps(edit.blockId, edit.before, edit.after, newWith(doc, edit.blockId)) };
   }
-  const { before, after, parentId } = edit;
+  const { before, parentId } = edit;
   const place = before[0] ? findPlace(doc, before[0].id) : undefined;
   if (!place) return { state: "gone" };
   const siblings = place.parentId === null ? doc.blocks : (findBlock(doc, place.parentId)?.children ?? []);
   const held = siblings.slice(place.index, place.index + before.length);
   if (place.parentId !== parentId || held.length !== before.length || !held.every((block, i) => block.id === before[i]!.id && isSameBlock(block, before[i]!))) return { state: "changed" };
   const suggestion = newWith(doc, held[0]!.id);
-  const blocks = suggestion ? after.map((block) => ({ ...block, suggestion })) : after;
+  const staying = new Set(edit.after.map(({ id }) => id));
+  const left = held.filter(({ id }) => !staying.has(id));
+  const emptied = left.filter(({ id, content }) => content && isInUse(id)).map((block) => ({ ...block, content: [] }));
+  const after = [...edit.after.map((block) => (suggestion ? { ...block, suggestion } : block)), ...emptied];
+  const ops: Operation[] = [];
+  const contentOf = new Map(held.map(({ id, content }) => [id, content]));
   // The new ones first: a container may not be left empty in between.
-  const ops: Operation[] = blocks.map((block, i) => ({ type: "insert_block", parentId, index: place.index + i, block }));
-  for (const { id } of before) ops.push({ type: "remove_block", blockId: id });
-  return { state: "possible", ops, ...(parentId === null ? { replaces: { index: place.index, before: before.map(({ id }) => id), after: blocks } } : {}) };
+  let index = place.index;
+  let next = 0;
+  for (const block of after) {
+    const content = contentOf.get(block.id);
+    if (!contentOf.has(block.id)) ops.push({ type: "insert_block", parentId, index: index++, block });
+    else {
+      // Those that go are still there, before the ones that stay.
+      while (held[next]!.id !== block.id) index++, next++;
+      index++;
+      next++;
+      if (content && block.content && !isSameValue(content, block.content)) append(ops, contentOps(block.id, content, block.content, suggestion));
+    }
+  }
+  const stays = new Set(after.map(({ id }) => id));
+  for (const { id } of held) if (!stays.has(id)) ops.push({ type: "remove_block", blockId: id });
+  return { state: "possible", ops, replaces: { parentId, index: place.index, before: before.map(({ id }) => id), after } };
 }
 
 /** The suggestion that a block is new with: its own, or that of the block around it. */
@@ -50,8 +74,13 @@ function newWith(doc: Doc, id: BlockId): BlockSuggestion | undefined {
   return undefined;
 }
 
-/** Removes and inserts only what differs, so a caret in the rest of the text stays where it is. */
+/** Changes only what differs, so that carets, comments and words that others add stay with the text around them. */
 function contentOps(blockId: BlockId, before: readonly Inline[], after: readonly Inline[], suggestion: BlockSuggestion | undefined): Operation[] {
+  return shorteningOps(blockId, before, after) ?? replacingOps(blockId, before, after, suggestion);
+}
+
+/** Removes and inserts what differs. */
+function replacingOps(blockId: BlockId, before: readonly Inline[], after: readonly Inline[], suggestion: BlockSuggestion | undefined): Operation[] {
   const most = Math.min(before.length, after.length);
   let start = 0;
   let offset = 0;
