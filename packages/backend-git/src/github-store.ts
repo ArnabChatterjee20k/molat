@@ -130,6 +130,9 @@ const accessWaitMs = 1_500;
 /** The longest title and text GitHub takes for a pull request, in characters. */
 const maxPullRequestTitle = 256;
 const maxPullRequestBody = 65_536;
+/** What GitHub's 409 says when a rule of the branch, not another version of the file, refuses a commit. */
+const branchRule = /rule violation|through a pull request|protected branch|approving review|status check/i;
+const branchRuleProblem = "a rule of the repository doesn't allow commits to this branch (409)";
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ownerOrRepoName = /^[A-Za-z0-9_.-]{1,100}$/;
 /** How the token of a GitHub App installation starts. */
@@ -394,6 +397,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       case 410:
         return new BackendError("not-found", "GitHub has no such repository, branch or file, or the token can't see it (404)");
       case 409:
+        if (isSave && branchRule.test(message)) return new BackendError("forbidden", branchRuleProblem);
         return new BackendError("conflict", "the document changed since it was loaded (409)");
       case 413:
         return new BackendError("too-large", "GitHub refused the content as too large (413)");
@@ -686,7 +690,8 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
         body: { message, content: base64Of(bytes), branch, author: { name: author.name, email: author.email }, ...(existing === null ? {} : { sha: existing.sha }) },
       });
     } catch (error) {
-      if (isBackendError(error) && error.kind === "forbidden") rememberAccess(true);
+      // Refused by a rule of the branch, the user may still write to the repository: the next save finds out again.
+      if (isBackendError(error) && error.kind === "forbidden" && error.message !== branchRuleProblem) rememberAccess(true);
       if (!(isBackendError(error) && error.kind === "conflict")) throw error;
       // GitHub also answers 409 when only the branch moved (a commit to another file). If this file is as it was, the save wasn't
       // in conflict: it is `unavailable` with a short wait, and the caller sends it again. The store doesn't retry by itself.

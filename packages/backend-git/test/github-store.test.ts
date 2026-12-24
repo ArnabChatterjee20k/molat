@@ -146,6 +146,18 @@ describe("saves", () => {
     expect(again.version).toBe(blobId(fake.files.get("vault/moving.md")!));
   });
 
+  test("a commit a rule of the branch doesn't allow is forbidden, and the document stays open for editing", async () => {
+    const { fake, store } = setup();
+    const { version } = await store.save("ruled", paragraphDoc("base"), null);
+    for (const message of ["Repository rule violations found\n\nChanges must be made through a pull request.\n\n", "Could not update file: At least 1 approving review is required by reviewers with write access."]) {
+      fake.override = (request) => (request.method === "PUT" ? jsonResponse(409, { message }) : undefined);
+      expect((await rejection(store.save("ruled", paragraphDoc("mine"), version))).kind).toBe("forbidden");
+      expect((await store.load("ruled"))!.isReadOnly).not.toBe(true);
+    }
+    fake.override = undefined;
+    await store.save("ruled", paragraphDoc("mine"), version);
+  });
+
   test("a 409 where the file changed too is still a conflict", async () => {
     const { fake, store } = setup();
     const { version } = await store.save("both", paragraphDoc("base"), null);

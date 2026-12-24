@@ -1,5 +1,5 @@
 // <molat-editor> on each example backend in examples/backends, on the page examples/backends/editor describes.
-// ?backend=local works by itself. The others need their server, which e2e/backends.spec.ts starts.
+// ?backend=local and ?backend=branches (a stand-in for a GitHub repository with a protected main) work by themselves. The others need their server, which e2e/backends.spec.ts starts.
 import { isBackendError, type Backend, type Identity } from "@molat/backend";
 import { createMolatBackend } from "@molat/backend-molat";
 import "@molat/elements";
@@ -7,11 +7,12 @@ import "@molat/elements/styles.css";
 import type { Doc } from "@molat/engine";
 import { createAppwriteBackend } from "@molat/example-backend-appwrite";
 import { openPage } from "@molat/example-backend-editor";
-import { openGitHubPage, type GitHubPage } from "@molat/example-backend-github";
+import { followingVersion, openGitHubPage, showBranch, type GitHubPage } from "@molat/example-backend-github";
 import { createRestDocumentStore } from "@molat/example-backend-rest";
 import { createSsePresenceChannel, createSseUpdateChannel } from "@molat/example-backend-rest-sse";
 import type { InputMode } from "@molat/view";
 import { Client } from "appwrite";
+import { standInRepository } from "./stand-in-repository.ts";
 
 declare global {
   interface Window {
@@ -40,6 +41,11 @@ const page: GitHubPage = {
   openTheirs: byId("open-theirs"),
   replaceTheirs: byId("replace-theirs"),
   history: document.querySelector("molat-history-panel")!,
+  branch: document.querySelector("molat-branch-bar")!,
+  openBranch(name) {
+    query.set("branch", name);
+    location.search = query.toString();
+  },
 };
 
 function backendOf(kind: string): Backend {
@@ -99,9 +105,20 @@ async function openRepository(): ReturnType<typeof openGitHubPage> {
   }
 }
 
+/** A document on ?branch= (main) of a repository in this tab, whose main branch refuses saves. */
+async function openStandIn(): ReturnType<typeof openGitHubPage> {
+  const storeOn = standInRepository(starter);
+  const name = query.get("branch") ?? "main";
+  const seen = followingVersion(storeOn(name));
+  const opened = await openPage({ identity, documents: seen.documents }, documentId, page, { starter, saveAfterMs: 200 });
+  if (opened.kind !== "saved") throw new TypeError("a backend with documents only opens as a saved document");
+  showBranch(page, documentId, opened, { name, into: "main", person: user, storeOn, versionShown: seen.version });
+  return opened;
+}
+
 page.editor.viewOptions = { input };
 document.getElementById("backend")!.textContent = kind;
-const opening = kind === "github" ? openRepository() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
+const opening = kind === "github" ? openRepository() : kind === "branches" ? openStandIn() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
 opening.then(
   (opened) => void (window.closeDocument = () => opened.close()),
   (error: unknown) => void (page.status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`),

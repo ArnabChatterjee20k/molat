@@ -152,7 +152,7 @@ const documents = createGitHubStore({
 <li><strong>The version is the file's Git blob id.</strong> A save sends it back with the write, so GitHub itself refuses the save when the file changed since: the check and the commit are one step.</li>
 <li><strong>Merging</strong> works as on disk, with the same <code>mergeOutsideEdits</code>. The text the editor loaded is the blob its version names, read from the blobs API when the store doesn't have it in memory.</li>
 <li><strong>History.</strong> <code>listHistory</code> reads the commits API (at most 100 entries), <code>loadAt</code> and <code>restore</code> work as on disk, and <code>listDocuments()</code> lists the Markdown files in <code>folder</code>.</li>
-<li><strong>Branches and pull requests.</strong> <code>startBranch("main")</code> makes the store's branch from <code>main</code> when it isn't there, and <code>openPullRequest("main", { title })</code> proposes what was saved on it, or returns the pull request that is open already. The token then also needs Pull requests read and write.</li>
+<li><strong>Branches and pull requests.</strong> <code>startBranch("main")</code> makes the store's branch from <code>main</code> when it isn't there, and <code>openPullRequest("main", { title })</code> proposes what was saved on it, or returns the pull request that is open already. The token then also needs Pull requests read and write. <code></li>lt;molat-branch-bar</li>gt;</code> has the buttons for both.</li>
 </ul>
 </section>
 
@@ -173,7 +173,7 @@ const documents = createGitHubStore({
 </tbody>
 </table>
 </div>
-<p class="note">Not here yet: ready-made buttons for branches and pull requests (<a href="https://github.com/ArnabChatterjee20k/molat/issues/1000">#1000</a>), and a store for a folder the browser opens itself (<a href="https://github.com/ArnabChatterjee20k/molat/issues/999">#999</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+<p class="note">Not here yet: a store for a folder the browser opens itself (<a href="https://github.com/ArnabChatterjee20k/molat/issues/999">#999</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
 </section>
 
 <section id="history" class="prose">
