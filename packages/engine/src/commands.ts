@@ -4176,7 +4176,8 @@ const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, 
 /**
  * The text each line of a removed block has had since it came back, also what was taken out again. Except
  * text it didn't hold when it was removed: a line can come back with another's, which then goes on to that one.
- * Adds to `cameBackEmpty` the lines that came back without any text.
+ * Adds to `cameBackEmpty` the lines that came back as an empty line with what someone typed in it. What an empty
+ * line gets in a later change can be its own text, as someone else's undo puts it back.
  */
 function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">, cameBackEmpty: Set<BlockId>): Map<BlockId, Unit[]> {
   const held = new Map<BlockId, string>();
@@ -4196,12 +4197,14 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
     for (let i = 0; i < units.length; i++) if (units[i]!.isThere && left-- === 0) return i;
     return units.length;
   };
-  for (const { applied: { op } } of later) {
+  for (const [i, { applied: { op }, change }] of later.entries()) {
     if (op.type === "insert_block") {
+      const next = later[i + 1];
+      const isTypedInNext = next !== undefined && next.change === change && next.applied.op.type === "insert_inline" && next.applied.op.blockId === op.block.id;
       for (const { id, content } of leavesOf([op.block])) {
         if (!content || !held.has(id)) continue;
         texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
-        if (content.length === 0) cameBackEmpty.add(id);
+        if (content.length === 0 && isTypedInNext) cameBackEmpty.add(id);
         else cameBackEmpty.delete(id);
       }
       continue;

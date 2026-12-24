@@ -636,8 +636,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return [...handed];
   };
 
-  /** Whether all the text a block shows was typed in it after its own was taken out. */
+  /** The lines this copy took out while keeping text on its way. Others can also show again with their own text, when someone's undo put that back. */
+  const removedKeepingText = new Set<BlockId>();
+
+  /** Whether all the text a block shows was typed in it after this copy took its own out. */
   const hasOnlyLateText = (id: BlockId): boolean => {
+    if (!removedKeepingText.has(id)) return false;
     const home = homes.get(id);
     const segment = home === undefined ? undefined : sharedTexts.get(home.text)?.segments.segmentOf(home.token);
     return segment?.boundary?.block === id && isJoined(storedEntries.get(id));
@@ -1779,6 +1783,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
   const writeBlock = (given: Block, parent: BlockId | null, index: number, order: string): void => {
     const block = withStoredForm(given);
+    removedKeepingText.delete(block.id);
     let textPlace: TextPlace | undefined;
     const kept = keptPlaceOf(block);
     if (kept !== undefined) {
@@ -1951,6 +1956,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           if (readKind(entry) === "text") {
             entry.set(field.joined, true);
             keptLines.push(removed);
+            if (isKeepingLateText) removedKeepingText.add(removed);
           }
           if (suggestionOf(removed) !== undefined) {
             writeSuggestion(entry, null);
