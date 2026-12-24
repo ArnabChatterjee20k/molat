@@ -21,6 +21,8 @@ interface Run {
   readonly joinedFrom?: BlockId;
   /** The part this is of what the step struck and copied: which `copies` entry, where in it, and which of the two. */
   readonly copied?: { readonly of: number; readonly at: number; readonly isCopy: boolean };
+  /** The op of the step that put it in. */
+  readonly by?: number;
   /** The last there is of text the step copied. */
   readonly isLastCopy?: boolean;
 }
@@ -84,6 +86,8 @@ export class TextOrigin {
   /** What each line held that was removed whole. */
   private readonly removedLines = new Map<BlockId, TakenText>();
   private followed = 0;
+  /** Whether some text is only taken for what was there before because it reads the same. */
+  isGuess = false;
   private readonly copies: readonly StepCopy[];
 
   /** Where text came from once `own`, the ops of the step, and those `later` were applied. `copies` is what the step copied of text it struck. */
@@ -110,7 +114,7 @@ export class TextOrigin {
       else told.push(...changed);
       told.push(...copied.filter(({ isInLine }) => isInLine));
       this.take(op, this.takenBy(op, id));
-      this.put(op, (_, text) => [{ length: text.length, origin: "step", at: 0 }]);
+      this.put(op, (_, text) => [{ length: text.length, origin: "step", at: 0, by: id }]);
     }
     this.tellCopied(told);
     for (let start = 0, end = 0; start < later.length; start = end) {
@@ -326,6 +330,36 @@ export class TextOrigin {
     return cutOut(runs, 0, length).every((run) => this.isOf(run, "step", 0));
   }
 
+  /** Where the step's text is by now, in each line from its start on, with the op that put it in. */
+  stepRanges(): { readonly blockId: BlockId; readonly offset: number; readonly length: number; readonly by: number }[] {
+    const ranges: { blockId: BlockId; offset: number; length: number; by: number }[] = [];
+    for (const [blockId, runs] of this.lines) {
+      let offset = 0;
+      for (const { length, by } of runs.flatMap((run) => this.stepParts(run, 0))) {
+        const last = ranges[ranges.length - 1];
+        if (by !== undefined && last?.by === by && last.blockId === blockId && last.offset + last.length === offset) last.length += length;
+        else if (by !== undefined && length > 0) ranges.push({ blockId, offset, length, by });
+        offset += length;
+      }
+    }
+    return ranges;
+  }
+
+  /** A run in the parts that each op of the step put in, or that aren't the step's, also when it was taken out and put back. */
+  private stepParts(run: Run, depth: number): Pick<Run, "length" | "by">[] {
+    spendWork(1);
+    if (typeof run.origin === "string" || depth === RETURN_DEPTH_LIMIT) return [run];
+    const parts: Pick<Run, "length" | "by">[] = [];
+    let start = 0;
+    for (const part of run.origin.runs) {
+      const from = Math.max(start, run.at);
+      const to = Math.min(start + part.length, run.at + run.length);
+      if (from < to) parts.push(...this.stepParts({ ...part, length: to - from, at: part.at + from - start }, depth + 1));
+      start += part.length;
+    }
+    return parts;
+  }
+
   /** The pieces of a line's text that are the step's, as long as they go. */
   stepTexts({ id, content }: Block): string[] {
     const runs = this.lines.get(id);
@@ -365,7 +399,7 @@ export class TextOrigin {
     spendWork(1 + (text.length >> 6));
     // What is put back says what it was. A copy can go to the line that its own was joined to since.
     const taken = mirror === undefined ? undefined : this.taken.get(mirror);
-    const back = taken?.get(blockId) ?? (this.copies.length > 0 && taken?.size === 1 ? [...taken.values()][0] : undefined);
+    const back = taken?.get(blockId) ?? (taken?.size === 1 ? [...taken.values()][0] : undefined);
     if (back?.text === text) return [{ length: text.length, origin: back, at: 0 }];
     // Sync tells of a paste, a join and their undo by putting text in one line and taking it out of
     // another, with what was typed there before or after it.
@@ -380,6 +414,7 @@ export class TextOrigin {
     // All of what was taken out of this very line says more than a letter or two in common with other text.
     const ofLine = this.byLine.get(blockId)?.get(text);
     if (best && (!ofLine || best.length === text.length)) {
+      this.isGuess = true;
       const { from, length, isEnd } = best;
       const others = moved.filter((other) => other !== from);
       const run: Run = { length, origin: from, at: isEnd ? from.text.length - length : 0 };
@@ -388,6 +423,7 @@ export class TextOrigin {
     }
     // The rest of a removed line can still be where it was joined to: then only what else it held is put back.
     const line = returned.has(blockId) ? this.removedLines.get(blockId) : undefined;
+    if (line || ofLine || this.byText.has(text)) this.isGuess = true;
     if (line?.text.startsWith(text)) return [{ length: text.length, origin: line, at: 0 }];
     if (line?.text.endsWith(text)) return [{ length: text.length, origin: line, at: line.text.length - text.length }];
     const known = ofLine ?? this.byText.get(text);

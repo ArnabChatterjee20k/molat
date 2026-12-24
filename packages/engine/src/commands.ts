@@ -3291,7 +3291,39 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   // The caret goes around the same changes on every path, or it could end up beside different text (#1100).
   const later = withoutCancelled(logged, false);
   if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
-  return replayBothWays(REPLAY_WORK_LIMIT, () => replayAffected(state, actor, mode, options, step, own, later, conflict, path), (plain, kept) => kept.ok && (!plain.ok || takesMoreOfOwnText(state.doc, plain.value.state.doc, kept.value.state.doc, own)));
+  const replayed = replayBothWays(REPLAY_WORK_LIMIT, () => replayAffected(state, actor, mode, options, step, own, later, conflict, path), (plain, kept) => kept.ok && (!plain.ok || takesMoreOfOwnText(state.doc, plain.value.state.doc, kept.value.state.doc, own)));
+  // Text that went with a whole block can be back without the log saying what it was.
+  const isTextKnown = own.every(({ applied: { op } }) => op.type === "insert_inline") && later.every(({ applied: { op } }) => op.type !== "insert_block" && op.type !== "remove_block");
+  return replayed.ok && isTextKnown ? takingOwnText(state, actor, { ...options, mode }, own, later, replayed.value, conflict) : replayed;
+}
+
+/**
+ * Taking back a step that only put text in: `replayed`, unless that takes other letters than the step's. Following places can go
+ * wrong where text came back beside other text than it was removed from, but the log says which letters they are (#1321).
+ */
+function takingOwnText(state: EditorState, actor: Actor, options: ApplyOptions & { readonly mode: "undo" | "redo" }, own: readonly ChainLink[], later: readonly ChainLink[], replayed: AppliedTransaction, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+  const ranges = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
+    const origin = new TextOrigin(own, later);
+    return origin.isGuess || later.some((link) => link.isInferred) ? null : origin.stepRanges();
+  });
+  if (!ranges) return ok(replayed);
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const mirrors: number[] = [];
+  // From the end of each line, so that none moves the next.
+  for (const { blockId, offset, length, by } of ranges.reverse()) {
+    if (!addOperation(draft, { type: "remove_inline", blockId, offset, length }).ok) return ok(replayed);
+    mirrors.push(by);
+  }
+  const lines = new Set<BlockId>(ranges.map(({ blockId }) => blockId));
+  for (const op of replayed.transaction.ops) if (op.type !== "insert_block") lines.add(op.blockId);
+  const textIn = (doc: DocView, id: BlockId) => contentText(peekBlock(doc, id)?.content ?? []);
+  if ([...lines].every((id) => textIn(view(draft), id) === textIn(viewOf(replayed.state.doc), id))) return ok(replayed);
+  const first = ranges[ranges.length - 1];
+  if (!first) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // The caret goes where the text was.
+  const caret = { blockId: first.blockId, offset: first.offset };
+  return finishDraft(draft, { ...options, mirrors, preferredSelection: { kind: "text", anchor: caret, head: caret } });
 }
 
 /**

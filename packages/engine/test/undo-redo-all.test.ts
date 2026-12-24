@@ -490,6 +490,50 @@ describe("changes that were taken back", () => {
     }
   });
 
+  it.each(["auto", "mapped"] as const)("leaves a space from the start that came back inside what Ann typed (#1321, %s)", (path) => {
+    const session = new Session([paragraph("p", "Buy milk today")]);
+    const undo = (who: Actor) => {
+      const result = replay(session.state, who, "undo", { time: (session.time += 5000) }, path);
+      if (!result.ok) throw new Error(result.error.message);
+      session.state = result.value.state;
+      return result.value.transaction.selectionAfter;
+    };
+    session.caret(ann, "p", 4);
+    session.run(ann, "insertText", { text: "Write " }, 5000);
+    for (const [who, from, to] of [[ben, 8, 9], [ben, 3, 4], [ann, 0, 7]] as const) {
+      session.caret(who, "p", from, to);
+      session.run(who, "deleteBackward", undefined, 5000);
+    }
+    undo(ben);
+    undo(ben);
+    undo(ann);
+    // The space of the start is inside Ann's text by now, which starts right after "Buy".
+    expect(linesOf(session.state).map(textOf)).toEqual(["BuyWrit e milk today"]);
+    const caret = undo(ann);
+    expect(linesOf(session.state).map(textOf)).toEqual(["Buy milk today"]);
+    expect(caret).toMatchObject({ kind: "text", anchor: { blockId: "p", offset: 3 }, head: { blockId: "p", offset: 3 } });
+  });
+
+  it.each(["auto", "mapped", "shortened"] as const)("takes typing back whose space came back in the line below (#1321, %s)", (path) => {
+    const session = new Session([paragraph("p", "milk today"), paragraph("q", "Call the bank")]);
+    const step = (who: Actor, command: string, line: string, from: number, to = from, args?: Args): void => {
+      session.caret(who, line, from, to);
+      expect(session.run(who, command, args, 5000)).toBe(true);
+    };
+    step(ann, "insertText", "p", 0, 0, { text: "Write " });
+    step(ann, "deleteBackward", "q", 0);
+    step(ann, "deleteBackward", "p", 6);
+    // Ben's deletion goes over both lines, and the space comes back while that is gone.
+    step(ben, "deleteBackward", "p", 0, "Writemilk todayCall".length);
+    const said = [ann, ben, ann, ann].map((who) => {
+      const result = replay(session.state, who, "undo", { time: (session.time += 5000) }, path);
+      if (!result.ok) throw new Error(result.error.message);
+      session.state = result.value.state;
+      return linesOf(session.state).map(textOf);
+    });
+    expect(said.slice(2)).toEqual([["Writemilk today", "Call  the bank"], ["milk today", "Call the bank"]]);
+  });
+
   it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
     const words = ["Write ", "the ", "report ", "please ", "Friday "];
     const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });
@@ -521,7 +565,24 @@ describe("changes that were taken back", () => {
         }
         if (isDiffering) differing++;
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // A space came back in the line below, and only one of the two found it (#1321).
+        examples: [[[
+          { who: ann, what: "enter", line: 0, from: 1604589380, to: 0, word: "Write " },
+          { who: ann, what: "type", line: 1414273541, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "cut", line: 30, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "join", line: 1143196616, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "join", line: 1442973339, from: 920800008, to: 0, word: "Write " },
+          { who: ben, what: "cut", line: 536870911, from: 13572, to: 3, word: "Write " },
+          { who: ann, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+          { who: ben, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+          { who: ann, what: "undo", line: 0, from: 0, to: 0, word: "Write " },
+        ]]],
+      },
     );
     // In about 1 session of 20,000 the two put a word back on different sides of where others' text was deleted. Both are right.
     expect(differing).toBeLessThanOrEqual(2);
