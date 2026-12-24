@@ -24,7 +24,7 @@ import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
 import { withoutCancelled } from "./cancelled.ts";
 import type { Schema } from "./create-schema.ts";
-import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
+import { actorKey, dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import {
@@ -129,6 +129,7 @@ import {
   suggestionUnsupported,
 } from "./suggest.ts";
 import { KeptSince } from "./kept-since.ts";
+import { LaterSettings } from "./later-settings.ts";
 import type { TextRange as KeptRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
 import { TOGGLE } from "./toggle.ts";
@@ -3629,6 +3630,7 @@ export function replayAroundLater(
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
   const addedTo = insertionsAddedTo(own, later);
+  const settings = new LaterSettings(later, actorKey(actor));
   let movedBlocks: Set<BlockId> | null = null;
   const movedIn = () => (movedBlocks ??= blocksMovedIn(later, step.start));
   let isBlockKept = false;
@@ -3669,7 +3671,7 @@ export function replayAroundLater(
       }
       const texts = textsIn(reverted);
       for (const op of ops) {
-        const applied = addOperation(draft, op);
+        const applied = addOperation(draft, op.type === "set_block" ? settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema) : op);
         if (!applied.ok) return conflict(applied.error);
         if (!takesOwnText(applied.value.op, texts, stepLetters)) return "unsupported";
         undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
@@ -4583,6 +4585,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether([...pending, ...ownText.values()], selected, later);
   // Enter in a list moves the new line into an item of its own, with what followed it.
+  const settings = new LaterSettings(later, actorKey(actor));
   const stayingIn = new Set<BlockId | null>(staying);
   const ownLines = new Set<BlockId>();
   const putIn = new Set<BlockId>();
@@ -4684,6 +4687,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const followedOps = rebase.through(undone).result();
     const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
+      if (op.type === "set_block") return [settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema)];
       if (op.type === "insert_block" && reverted.type === "remove_block") {
         // Its place can be counted from more siblings than there are, when the parent came back without some.
         const fitting = { ...op, index: Math.min(op.index, peekSiblings(view(draft), op.parentId).length) };
