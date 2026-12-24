@@ -73,10 +73,11 @@ test("offline edits wait on each side, then both copies merge", async ({ page, i
   await expect(page.locator("[data-agent-status]")).toHaveText("typing");
   await page.getByRole("button", { name: "Go offline" }).click();
   await expect(page.locator(".agent-caret")).toBeHidden();
+  await expect(page.locator("[data-sync-label]")).toHaveText("Offline");
   await surfaceOf(page).locator('[data-block-id="h1"]').click();
   await page.keyboard.press("End");
   await page.keyboard.type(" v2");
-  await expect(page.locator("[data-sync-label]")).toHaveText("Offline · 3 edits waiting");
+  await expect(page.locator("[data-sync-label]")).toHaveText("Offline · your edits are waiting");
   // The agent works on in its own copy; none of either side's edits have crossed.
   await expect.poll(async () => (await copies(page)).agent, { timeout: 20_000 }).toContain(agentTasks[1]);
   const apart = await copies(page);
@@ -89,6 +90,19 @@ test("offline edits wait on each side, then both copies merge", async ({ page, i
   const merged = await copies(page);
   expect(merged.visitor).toBe(merged.agent);
   expect(merged.agent).toContain("Q3 launch plan v2");
+});
+
+test("the first line written after deleting everything is plain text, not a title", async ({ page, inputMode }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openDemo(page, inputMode);
+  await waitUntilAgentIsDone(page);
+  const surface = surfaceOf(page);
+  await surface.locator('[data-block-id="h1"]').click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("Dear Sam");
+  await expect(surface.locator("p")).toHaveText("Dear Sam");
+  await expect(surface.locator("h1, h2, li")).toHaveCount(0);
 });
 
 test("replay starts over with a document that can be edited", async ({ page, inputMode }) => {

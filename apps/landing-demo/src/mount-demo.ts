@@ -108,10 +108,10 @@ export function mountDemo(box: HTMLElement): void {
     if (shownView === "doc") drawAgentMarks();
     if (shownView === "md") part("[data-markdown]").textContent = toMarkdown(session.editor.doc, { ids: true });
     if (shownView === "log") drawLog();
-    const { isOnline, waitingEdits } = session;
+    const { isOnline, hasWaitingEdits } = session;
     part("[data-agent-status]").textContent = isOnline || session.agentStatus === "done" ? session.agentStatus : "in its own copy";
     part("[data-sync-dot]").className = `dot ${isOnline ? "dot-green" : "dot-yellow"}`;
-    part("[data-sync-label]").textContent = isOnline ? "Synced" : `Offline · ${waitingEdits} ${waitingEdits === 1 ? "edit" : "edits"} waiting`;
+    part("[data-sync-label]").textContent = isOnline ? "Synced" : hasWaitingEdits ? "Offline · your edits are waiting" : "Offline";
     offlineButton.setAttribute("aria-pressed", String(!isOnline));
     offlineButton.textContent = isOnline ? "Go offline" : "Go back online";
     // Not `disabled`, which would drop keyboard focus after the last undo.
