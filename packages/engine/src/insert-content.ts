@@ -116,7 +116,7 @@ function freshId(d: Draft, used: Set<BlockId>): BlockId {
  * Content moved within the document (`isMoved`) keeps them, and is refused where an atom, comment or suggestion would be left out:
  * it leaves its old place, so it would be gone.
  */
-function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
+export function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
   const schema = d.state.schema;
   const allowedMarks = spec?.marks ? new Set(spec.marks) : null;
   const allowedAtoms = spec?.atoms ? new Set(spec.atoms) : null;
