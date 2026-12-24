@@ -612,7 +612,7 @@ test("the Download menu saves the document as Word, PDF, OpenDocument and an e-b
   expect(word.name).toBe("document.docx");
   const wordFiles = unzipSync(word.buffer);
   expect(strFromU8(wordFiles["word/document.xml"]!)).toContain("Welcome to Molat");
-  // Word and PDF take no SVG: the picture is drawn as a PNG.
+  // Not every program that opens these takes an SVG: the picture is drawn as a PNG.
   expect(Buffer.from(wordFiles["word/media/image1.png"]!.slice(0, 8)).toString("hex")).toBe(pngStart);
 
   const pdf = await downloaded(page, "PDF");
@@ -622,7 +622,7 @@ test("the Download menu saves the document as Word, PDF, OpenDocument and an e-b
 
   const odt = await downloaded(page, "OpenDocument (.odt)");
   expect(odt.name).toBe("document.odt");
-  expect(strFromU8(unzipSync(odt.buffer)["Pictures/image1.svg"]!)).toContain("<svg");
+  expect(Buffer.from(unzipSync(odt.buffer)["Pictures/image1.png"]!.slice(0, 8)).toString("hex")).toBe(pngStart);
 
   const book = await downloaded(page, "E-book (.epub)");
   expect(book.name).toBe("document.epub");
@@ -649,6 +649,38 @@ test("a download asks for no picture of another site, and writes the alt text of
   expect(xml).toContain(">alt of gone</text:p>");
   // Linked, as the page does.
   expect(xml).toContain('xlink:href="https://pictures.example/a.png"');
+});
+
+test("a picture without a size keeps its shape in each file, and a damaged one leaves its alt text", async ({ page }) => {
+  await page.route("**/broken.png", (route) => route.fulfill({ contentType: "image/png", body: "not a picture" }));
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const picture = (id: string, src: string) => ({ type: "insert_block" as const, parentId: null, index: 0, block: { id, type: "image", attrs: { src, alt: `alt of ${id}` } } });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "photo" }, picture("broken", "./broken.png"), picture("hills", "./hills.svg")], actor: editor.actor });
+  });
+  const odt = strFromU8(unzipSync((await downloaded(page, "OpenDocument (.odt)")).buffer)["content.xml"]!);
+  const word = strFromU8(unzipSync((await downloaded(page, "Word (.docx)")).buffer)["word/document.xml"]!);
+  const [, width, height] = /svg:width="([\d.]+)in" svg:height="([\d.]+)in"/.exec(odt)!;
+  const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(word)!;
+  // hills.svg is 640 by 360.
+  expect(Number(width) / Number(height)).toBeCloseTo(16 / 9, 2);
+  expect(Number(cx) / Number(cy)).toBeCloseTo(16 / 9, 2);
+  expect(odt.match(/<draw:frame/g)).toHaveLength(1);
+  expect(odt).toContain(">alt of broken</text:p>");
+  expect(word.match(/<w:drawing>/g)).toHaveLength(1);
+  expect(word).toContain("alt of broken");
+});
+
+test("the Download menu animates for a mouse and not for a key", async ({ page }) => {
+  const button = page.getByRole("button", { name: "Download", exact: true });
+  const menu = page.getByRole("menu", { name: "Download" });
+  await button.click();
+  await expect(menu).not.toHaveAttribute("data-molat-instant");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await button.press("Enter");
+  await expect(menu).toHaveAttribute("data-molat-instant");
+  expect(await menu.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0s");
 });
 
 test("the OpenDocument download is a file that Open ODT brings back, and one undo takes that away", async ({ page }) => {

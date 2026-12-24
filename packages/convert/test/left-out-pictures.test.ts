@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Block, Doc } from "@molat/engine";
 import { exportDocx, exportEpub, exportOdt, importDocx } from "../src/index.ts";
 import { parseXml, textOf, type XmlElement } from "../src/xml.ts";
-import { doc, image, li, p, pngDataUrl, quote, text, ul } from "./kit.ts";
+import { doc, image, li, p, pngDataUrl, quote, text, ul, unzipText } from "./kit.ts";
 import { resolvedInWord, trackedChangeProblems } from "./word-review.ts";
 
 const exporters = { docx: exportDocx, epub: exportEpub, odt: exportOdt } as const;
@@ -51,4 +51,13 @@ it("puts a picture and its caption in ODT where the document has them", async ()
     return found?.children.map((child) => (typeof child === "string" ? undefined : child.attrs["fo:text-align"]))[0];
   };
   expect(all.filter(({ name }) => name === "text:p").map(({ attrs }) => alignOf(attrs["text:style-name"]))).toEqual(["center", "center", "right", "right", undefined, undefined]);
+});
+
+it("keeps the caption of a left-out picture in Word where the picture was, as a caption", async () => {
+  const picture: Block = { id: "i", type: "image", attrs: { src: "./gone.png", alt: "ALT", width: 10, height: 10, caption: "CAPTION", align: "center" } };
+  const xml = unzipText(await exportDocx(doc(picture)))["word/document.xml"]!;
+  const paragraphWith = (text: string) => xml.split("<w:p>").find((paragraph) => paragraph.includes(text))!;
+  expect(paragraphWith("ALT")).toContain('<w:jc w:val="center"/>');
+  expect(paragraphWith("CAPTION")).toContain('<w:jc w:val="center"/>');
+  expect(paragraphWith("CAPTION")).toContain('<w:pStyle w:val="Caption"/>');
 });

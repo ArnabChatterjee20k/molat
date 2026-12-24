@@ -516,8 +516,8 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   switch (block.type) {
     case "paragraph": {
       const picture = ctx.captions.get(block);
-      // Under a picture that isn't written it is text like any other, not the caption of what stands before it.
-      if (picture && ctx.images.has(String(picture.attrs?.src))) return paragraphXml(block.content ?? [], { style: styleIds.caption, place, keepsNext: false, align: imageAlign(picture.attrs) }, ctx, block);
+      // With neither the picture nor its alt text above it, it is text like any other, not the caption of what stands before it.
+      if (picture && (ctx.images.has(String(picture.attrs?.src)) || pictureName(picture))) return paragraphXml(block.content ?? [], { style: styleIds.caption, place, keepsNext: false, align: imageAlign(picture.attrs) }, ctx, block);
       return paragraphXml(block.content ?? [], { style: textStyle(place), place }, ctx, block);
     }
     case calloutLabelType:

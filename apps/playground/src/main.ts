@@ -244,10 +244,14 @@ document.getElementById("stream-sample")!.addEventListener("click", async () => 
 });
 
 // What makes the files is loaded when one is asked for: the page doesn't need it to open.
-document.getElementById("download-menu")!.addEventListener("action", (event) => {
+const downloadMenu = document.getElementById("download-menu")!;
+downloadMenu.addEventListener("action", (event) => {
   const format = (event as CustomEvent<{ value: FileFormat }>).detail.value;
   void makeFile(`document.${format}`, async () => (await import("./document-file.ts")).documentFile(format, window.molatDemo.a.doc));
 });
+// No animation from the keyboard.
+const downloadChoices = downloadMenu.querySelector("ui-menu-content")!;
+for (const type of ["pointerdown", "keydown"]) for (const part of [downloadMenu, downloadChoices]) part.addEventListener(type, () => downloadChoices.toggleAttribute("data-molat-instant", type === "keydown"), { capture: true });
 
 // "Open ODT": the file's document takes the place of this one, as one edit of Ana's: Ben sees it, and one undo brings the old one back.
 const odtFile = document.getElementById("odt-file") as HTMLInputElement;
