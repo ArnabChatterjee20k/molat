@@ -8,12 +8,9 @@ import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 const fromPeer = Symbol("peer");
 const textOf = ({ content }: Block): string => (content ?? []).map((inline) => ("text" in inline ? inline.text : "*")).join("");
 const line = (id: string, type: string, text: string): Block => ({ id, type, ...(type === "heading" ? { attrs: { level: 1 } } : {}), content: [{ text }] });
-const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [line("t", "paragraph", "Dear Sam")] }] };
+const first = line("t", "heading", "Dear Sam");
 
-it.each([
-  ["a title", line("t", "heading", "Dear Sam")],
-  ["a list", list],
-])("keeps what someone else types in %s meanwhile, and undo brings the rest back", (_, first) => {
+it("keeps what someone else types in the title meanwhile, and undo brings the rest back", () => {
   const blocks = [first, line("b", "paragraph", "Thanks")];
   const start = new Y.Doc();
   const writer = bindYDoc(start, { onRemoteTransaction: () => {} });
@@ -40,8 +37,7 @@ it.each([
   expect(ann.editor.run("undo").ok).toBe(true);
   sync();
   // Ben's word can come after the text that returns around it; none of it is lost.
-  const text = (block: Block): string => (block.children ? block.children.map(text).join("") : textOf(block));
   const [back, body] = ann.editor.doc.blocks as [Block, Block];
   expect([back.type, back.attrs ?? {}]).toEqual([first.type, first.attrs ?? {}]);
-  expect([...(text(back) + text(body))].sort()).toEqual([..."Dear SamThanksold "].sort());
+  expect([...(textOf(back) + textOf(body))].sort()).toEqual([..."Dear SamThanksold "].sort());
 });

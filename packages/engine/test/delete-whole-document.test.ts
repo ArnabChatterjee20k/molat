@@ -35,9 +35,6 @@ describe("deleting a whole document", () => {
   });
 
   it.each<[string, Block[], string]>([
-    ["a list", [list], "x"],
-    ["a list and more", [list, body], "x"],
-    ["a list in a quote", [{ id: "q", type: "blockquote", children: [list] }], "x"],
     ["a title and a list", [title, list], "t"],
     ["a title, a divider and text", [title, divider, body], "t"],
     ["an empty title and text", [text("t", "heading", "", { level: 1 }), body], "t"],
@@ -48,6 +45,14 @@ describe("deleting a whole document", () => {
     expect(shown(editor)).toEqual(empty(left));
     run(editor, "undo");
     expect(editor.doc.blocks).toEqual(blocks);
+  });
+
+  it.each([false, true])("leaves an empty item from a list (suggesting: %s)", (on) => {
+    const editor = open([list, body]);
+    expect(editor.run("setSuggesting", { on }).ok).toBe(true);
+    run(editor, "deleteBackward");
+    if (on) expect(editor.run("acceptSuggestion", { suggestion: /"suggestion":"([^"]+)"/.exec(JSON.stringify(editor.doc))![1]! }).ok).toBe(true);
+    expect(editor.doc.blocks).toEqual([{ ...list, children: [{ id: "i", type: "list_item", children: empty("x") }] }]);
   });
 
   it("leaves a heading that is emptied by itself a heading", () => {
