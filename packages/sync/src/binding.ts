@@ -1547,6 +1547,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     if (entries.has(block.id)) {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
+      // It showed no type when it was last seen, but its type has arrived since, while it was hidden.
+      const stored = storedEntries.get(block.id);
+      if (block.type === "" && stored instanceof Y.Map && stored.has(field.type) && readType(stored) !== "") waitingTypes.set(block.id, { shown: "", waiting: { type: readType(stored), attrs: readAttrs(stored) } });
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
       setRemovedPlace(block.id, undefined);
