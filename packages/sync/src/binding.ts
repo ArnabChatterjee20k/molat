@@ -636,6 +636,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return [...handed];
   };
 
+  /** Whether all the text a block shows was typed in it after its own was taken out. */
+  const hasOnlyLateText = (id: BlockId): boolean => {
+    const home = homes.get(id);
+    const segment = home === undefined ? undefined : sharedTexts.get(home.text)?.segments.segmentOf(home.token);
+    return segment?.boundary?.block === id && isJoined(storedEntries.get(id));
+  };
+
   /** Before a local change to a block that shows loose text: its entry claims that text, as an ordinary block's does. */
   const claimText = (id: BlockId): void => {
     const home = homes.get(id);
@@ -3965,8 +3972,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const index = place(id, parent, sortKeyOf(id));
         const block = snapshot(id);
         const taken = takenFrom(id);
-        if (taken === undefined) ops.push({ type: "insert_block", parentId: parent, index, block });
-        else toSplitOff.push({ block, taken });
+        if (taken !== undefined) toSplitOff.push({ block, taken });
+        // As an empty line and then what was typed in it: an undo can then tell that its former text didn't come back (#1302).
+        else if (block.content !== undefined && hasOnlyLateText(id)) ops.push({ type: "insert_block", parentId: parent, index, block: { ...block, content: [] } }, { type: "insert_inline", blockId: id, offset: 0, inlines: block.content });
+        else ops.push({ type: "insert_block", parentId: parent, index, block });
         for (const each of toSplitOff) ops.push(...splitInto(each.block, each.taken));
         toSplitOff = [];
         continue;

@@ -23,6 +23,8 @@ export interface AppliedOperation {
   readonly emptyBetween?: number;
   /** For a suggested insertion that holds a copy of text its change struck elsewhere: which text. Kept in the history only, for undo. */
   readonly copies?: readonly CopiedText[];
+  /** For a suggested insertion of dragged blocks without text, such as a picture, and for an undo or redo of one: the block each is a copy of. Kept in the history only, for undo. */
+  readonly copiedBlocks?: ReadonlyMap<BlockId, BlockId>;
 }
 
 /** A stretch of inserted text that is a copy of struck text, or the text itself, taken from elsewhere. */
