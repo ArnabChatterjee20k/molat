@@ -59,7 +59,8 @@ export function editsUnsureBlock(base: FileDoc, ours: Doc, theirs: FileDoc): boo
  * (see `withStableIds`): when its line lost it, an equal line without one gets the same. So a block is unsure when:
  * - its id is written twice in a file, or was written in `base` and is on a block without one in `theirs`;
  * - its id is gone from `theirs`, where a block that is or may be new there has the same text: only the id may be gone;
- * - it had no id in `base`, and where the blocks with its text are differs between the two files;
+ * - it had no id in `base`, and where the blocks with its text are differs between the two files, or it is in another
+ *   block now, which gives it another id;
  * - its id is written in both files but follows from its text there, and nothing around the block is the same as before.
  *   When no other block has its text, lines that were typed around it don't count (see `keptAround`);
  * - its id is written like that, a block with its text had no id in `base`, and where those are differs;
@@ -95,7 +96,7 @@ function unsureBlocks(base: FileDoc, inBase: ReadonlyMap<BlockId, Spot>, theirs:
     const isWritten = !base.unwritten.has(id);
     const isInTheirs = inTheirs.has(id);
     let isUnsure = base.writtenTwice.has(id) || theirs.writtenTwice.has(id);
-    if (!isWritten) isUnsure ||= isMoved(name);
+    if (!isWritten) isUnsure ||= isMoved(name) || (!isInTheirs && newNames.has(name));
     else if (!isInTheirs) isUnsure ||= newNames.has(name);
     else isUnsure ||= theirs.unwritten.has(id) || mayBeAnother(id);
     if (!isUnsure && block.children?.length && (!isWritten || stableInTheirs.has(id))) {

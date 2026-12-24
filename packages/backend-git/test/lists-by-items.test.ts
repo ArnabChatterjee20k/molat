@@ -107,6 +107,14 @@ describe("a line typed at the top of a list in the file", () => {
     expect(save(quote, withTop(quote, 0, "New"), edits["add after"]("b"), "quote")).toBe("conflict");
   });
 
+  test("is a conflict when a paragraph without an id was deleted in the editor and moved to another quote in the file", () => {
+    const [a, x, b] = ["a", "x", "b"].map(typed);
+    const [[savedA], [savedB]] = saved([[a!], [b!]], "quote") as [Line[], Line[]];
+    const base = [[savedA!, x!], [savedB!]];
+    expect(save(base, [[savedA!], [savedB!, x!]], edits.delete("x"), "quote")).toBe("conflict");
+    expect(save(base, [[savedA!, x!], [savedB!, typed("y")]], edits.delete("x"), "quote")).toEqual([["a"], ["b", "y"]]);
+  });
+
   test("is a conflict when the whole list was deleted in the editor", () => {
     expect(save(abc, withTop(abc, 0, "New"), () => [])).toBe("conflict");
   });
