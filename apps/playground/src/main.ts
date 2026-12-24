@@ -8,7 +8,7 @@ import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
 import type { AssetStore, CommentStore } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend/memory";
 import type { MolatEditor, MolatMentionMenu, MolatSlashMenu, MolatStreamStatus, MolatSyncStatus, Person, SyncStatusSource } from "@molat/elements";
-import { createEditor, findSuggestions, type Actor, type Doc, type Editor } from "@molat/engine";
+import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
@@ -17,6 +17,7 @@ import type { FileFormat } from "./document-file.ts";
 import { OfflineComments } from "./offline-comments.ts";
 import { makeFile } from "./save-file.ts";
 import { shareCarets } from "./shared-carets.ts";
+import { bringsSuggestion } from "./suggestion-arrival.ts";
 
 declare global {
   interface Window {
@@ -157,8 +158,8 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
     control.documentId = documentId;
   }
   // The card and the panel that accept or reject suggestions are loaded with the first one: the page doesn't need them to open.
-  const stop = editor.subscribe(() => {
-    if (findSuggestions(editor.doc).length > 0) import("@molat/elements").then(stop, () => console.error("The suggestions panel could not be loaded. The next edit tries again."));
+  const stop = editor.subscribe(({ transaction }) => {
+    if (transaction.ops.some(bringsSuggestion)) import("@molat/elements").then(stop, () => console.error("The suggestions panel could not be loaded. The next suggestion tries again."));
   });
   return { editor, binding };
 }

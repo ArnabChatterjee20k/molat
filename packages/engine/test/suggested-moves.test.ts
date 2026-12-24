@@ -429,3 +429,15 @@ describe("rejecting keeps the text a suggestion did not add", () => {
     expect(findBlock(direct(split, "line", 0, "joinBackward"), "line")).toBeUndefined();
   });
 });
+
+it("refuses to copy text whose lines are all suggested for removal, instead of throwing", () => {
+  const p = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
+  const editor = createEditor({ doc: { blocks: [p("a", "one"), p("b", "two")] }, now: () => 0 });
+  editor.run("setSuggesting", { on: true });
+  expect(editor.apply({ ops: [{ type: "remove_block", blockId: "a" }], actor: editor.actor }).ok).toBe(true);
+  expect(editor.doc.blocks[0]!.suggestion?.kind).toBe("remove");
+  const before = editor.doc;
+  const copy = editor.run("moveContent", { anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 3 }, to: { blockId: "b", offset: 1 }, isCopy: true });
+  expect(copy).toMatchObject({ ok: false, error: { code: "command_not_applicable" } });
+  expect(editor.doc).toBe(before);
+});

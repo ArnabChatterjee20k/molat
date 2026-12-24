@@ -2662,6 +2662,7 @@ function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
   if (someBlock(covered, (part) => !specOf(d, part.type) || hasUnknownAtom(d, part))) return abort("read_only_content", "The text holds content this editor's schema doesn't know, which stays where it is.", "Move the text around it.");
   if (!isCopy && someBlock(covered, (part) => part.suggestion !== undefined)) return notApplicable("The text holds a block with a suggestion on it.", "Accept or reject the suggestion first.");
   const blocks = isCopy || d.suggest ? withoutStruck(d, covered) : covered;
+  if (blocks.length === 0) return notApplicable("The text is suggested for removal.");
   const start = d.run.applied.length;
   let leaving: readonly LeavingText[] = [];
   if (!isCopy) {

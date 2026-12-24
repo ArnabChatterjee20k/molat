@@ -743,3 +743,21 @@ test("a sample answer that loads slowly starts once, and one that can't be loade
   await expect(page.locator("#pane-b").getByRole("heading", { name: "Sample answer" })).toHaveCount(1);
   await expect(page.getByText("could not be loaded")).toBeHidden();
 });
+
+test("the first suggestion loads its panel, whether it is typed, pasted as a block or comes from the other pane", async ({ page }) => {
+  const isPanelThere = () => page.evaluate(() => !!customElements.get("molat-suggestions-panel"));
+  const mark = { type: "insertion", attrs: { suggestion: "s1", author: { kind: "user", id: "ben" } } };
+  for (const [pane, op] of [
+    ["a", { type: "insert_inline", blockId: "start", offset: 0, inlines: [{ text: "new", marks: [mark] }] }],
+    ["b", { type: "insert_block", parentId: null, index: 0, block: { id: "b1", type: "paragraph", content: [{ text: "new", marks: [mark] }] } }],
+    ["b", { type: "add_mark", blockId: "start", from: 0, to: 5, mark: { ...mark, type: "deletion" } }],
+  ] as const) {
+    await page.reload();
+    await expect(page.locator("#pane-a [data-block-id='start']")).toBeVisible();
+    await page.evaluate(() => window.molatDemo.a.command("insertText", { text: "plain" }));
+    expect(await isPanelThere()).toBe(false);
+    const result = await page.evaluate(([pane, op]) => window.molatDemo[pane].apply({ ops: [op as never], actor: window.molatDemo[pane].actor }).ok, [pane, op] as const);
+    expect(result).toBe(true);
+    await expect.poll(isPanelThere).toBe(true);
+  }
+});

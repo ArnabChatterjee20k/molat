@@ -213,12 +213,13 @@ export class MolatSlashMenu extends SurfaceElement {
     const list = this.#list!;
     setMarkup(list, this.#choices.map(itemMarkup).join(""));
     this.#items = [...list.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
-    if (this.controller) this.#updateItems(this.controller);
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
     menu.addEventListener("openchange", (event) => {
-      if ((event as CustomEvent<{ value: boolean }>).detail.value) window.addEventListener("keydown", this.#onKeyDown, true);
-      else this.#stopListening();
+      if ((event as CustomEvent<{ value: boolean }>).detail.value) {
+        if (this.controller) this.#updateItems(this.controller);
+        window.addEventListener("keydown", this.#onKeyDown, true);
+      } else this.#stopListening();
     });
     menu.addEventListener("itemselect", (event) => {
       const detail = (event as CustomEvent<{ value: string; match: { start: number; end: number }; preventDefault(): void }>).detail;
@@ -248,8 +249,9 @@ export class MolatSlashMenu extends SurfaceElement {
     } else if (!this.#menu().editor) this.connectSurface(controller);
     // A caret menu may have joined or left the page since.
     const areMenusListed = caretMenuChoices.every((choice) => this.#choices.includes(choice) === (caretMenuFor(controller, choice.opens!) !== undefined));
-    if (areMenusListed) this.#updateItems(controller);
-    else this.#listChoices();
+    if (!areMenusListed) this.#listChoices();
+    // Trying every choice takes too long to do on each key while nobody sees the menu.
+    else if (this.#menu().open) this.#updateItems(controller);
   }
 
   /** While no block listed can be chosen, these keys close the menu and do what they do in the text. */
@@ -297,7 +299,7 @@ export class MolatSlashMenu extends SurfaceElement {
       after = item;
     }
     this.#items = [...builtIns, ...custom];
-    if (this.controller) this.#updateItems(this.controller);
+    if (this.controller && this.#menu().open) this.#updateItems(this.controller);
   }
 
   #ask(choice: BlockChoice, query: TypedQuery | null, keepsFocus = false): void {

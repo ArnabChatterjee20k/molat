@@ -1,6 +1,6 @@
 import type { CommentStore, CommentThread } from "@molat/backend";
 import { findCommentThreads, type EditorChange, type EditorController } from "@molat/engine";
-import { detachedSelection, threadSelection } from "./comment-text.ts";
+import { detachedSelection, mayChangeThreads, threadSelection } from "./comment-text.ts";
 import { documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { commentAuthorName, type AuthorNames } from "@molat/view";
 import { textElement, timeElement } from "./comment-view.ts";
@@ -96,7 +96,7 @@ export class MolatCommentPanel extends EditorElement {
     if (isRenamed) this.#render();
     // The first look is at once; after that, one look per burst of typing.
     if (!change) this.#scan();
-    else if (change.docChanged && !this.#isScanQueued) {
+    else if (!this.#isScanQueued && change.transaction.ops.some(mayChangeThreads)) {
       this.#isScanQueued = true;
       queueMicrotask(() => {
         this.#isScanQueued = false;
