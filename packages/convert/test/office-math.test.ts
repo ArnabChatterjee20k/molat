@@ -290,8 +290,9 @@ it.each<[string, string]>([
   ["fractions", tex`\frac{a}{b}`.repeat(800)],
   ["sums", "\\sum ".repeat(1_900)],
 ])("writes many of the largest formulas in bounded time, the last ones as code: %s", async (_name, long) => {
-  const last = `${long}99`;
-  const file = doc(...Array.from({ length: 100 }, (_, i) => ({ ...block(`${long}${i}`), id: `m${i}` })));
+  // Some 400 KB: well past maxWrittenTex, without timing mostly the plain text after it.
+  const last = `${long}39`;
+  const file = doc(...Array.from({ length: 40 }, (_, i) => ({ ...block(`${long}${i}`), id: `m${i}` })));
   for (const [write, isPart] of [[exportDocx, /^word\/document/], [exportPptx, /^ppt\/slides\/slide/]] as const) {
     const { ms, value } = await timeFastestAsync(() => write(file));
     expect(ms).toBeLessThan(timeBudgetMs());
