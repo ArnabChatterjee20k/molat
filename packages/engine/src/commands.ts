@@ -93,6 +93,7 @@ import { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./colu
 import { contentBetween, someBlock } from "./content-between.ts";
 import {
   copiedTail,
+  fitContent,
   insertContentAt,
   MAX_INSERT_BLOCKS,
   MAX_INSERT_TEXT,
@@ -108,10 +109,13 @@ import {
   addLinesAfter,
   holdKept,
   holdsOnlyRemoved,
+  holdsOthersInsertion,
   insertedAround,
   isGone,
   isJoinedByTextAfter,
   isOwnSuggestion,
+  isStruck,
+  joinedRun,
   joinHost,
   joinsFormerPlace,
   keepText,
@@ -1722,6 +1726,39 @@ function enterBeforeJoined(d: Draft, point: Point): Point {
   return point;
 }
 
+/**
+ * Where Enter goes while suggesting. A line suggested to join one in another container can't be split into that one, nor can
+ * it move to a new item: then what joins is struck where it is and put in the first line as new text, for Enter to split there.
+ */
+function enterInJoined(d: Draft, start: Point): Point {
+  const point = enterBeforeJoined(d, start);
+  const target = block(d, point.blockId);
+  const run = joinedRun(view(d), target);
+  const at = run.indexOf(target);
+  const [host, ...joining] = run as [Block, ...Block[]];
+  const parentId = parentOf(d, target.id);
+  const isApart = at > 0 && (parentOf(d, host.id) !== parentId || (specOf(d, target.type)?.code === true && !specOf(d, host.type)?.code));
+  const isAtStart = at > 0 && skipDeletedText(target.content!, point.offset, -1) === 0;
+  const movesAlong = isItem(d, parentId) && run.slice(isAtStart ? at : at + 1).some(({ id }) => parentOf(d, id) === parentId);
+  // What someone else suggested, or content this schema doesn't know, stays where it is.
+  if ((!isApart && !movesAlong) || joining.some((line) => !isOwnSuggestion(line.suggestion!, d.suggest!.actor) || holdsOthersInsertion(line, d.suggest!.actor) || hasUnknownAtom(d, line))) return point;
+  const textIn = (blocks: readonly Block[]) => blocks.flatMap(({ content }) => content!);
+  const joinable = (content: readonly Inline[]) => fitContent(d, copiedTail(d, content), specOf(d, host.type), true, true);
+  const caret = contentLength(textIn(run.slice(1, at))) + point.offset;
+  const all = textIn(joining);
+  const before = at === 0 ? [] : joinable(sliceContent(all, 0, caret));
+  const after = joinable(at === 0 ? all : sliceContent(all, caret, contentLength(all)));
+  const leaving = leavingText(d, joining.map(({ id }) => id), () => {
+    // The lines themselves stay joined: what someone else types in one at that moment joins the text too.
+    for (const { id } of joining) if (lengthOf(d, id) > 0) step(d, { type: "remove_inline", blockId: id, offset: 0, length: lengthOf(d, id) });
+  });
+  const end = lengthOf(d, host.id);
+  const from = d.run.applied.length;
+  if (before.length + after.length > 0) step(d, { type: "insert_inline", blockId: host.id, offset: end, inlines: [...before, ...after] });
+  noteCopies(d, leaving, from);
+  return at === 0 ? point : { blockId: host.id, offset: end + contentLength(before) };
+}
+
 /** The text block right after text block `id` when it is suggested to join it. What is suggested for removal between them is gone already. */
 function joinedAfter(d: Draft, id: BlockId): BlockId | undefined {
   let next = nextBlock(view(d), id, true);
@@ -1892,11 +1929,14 @@ function toggleTitled(d: Draft, id: BlockId, within: BlockId): BlockId | null {
   return outermost;
 }
 
+/** Whether a line stays in its item when Enter moves what follows the caret to a new one: nothing of it is left to move. */
+const isStayingBehind = (found: Block): boolean => isGone(found) || (found.suggestion?.kind === "join" && found.content!.every(isStruck));
+
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
   if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
-  const point = d.suggest ? enterBeforeJoined(d, requireCaret(d)) : requireCaret(d);
+  const point = d.suggest ? enterInJoined(d, requireCaret(d)) : requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
@@ -1923,9 +1963,11 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
   const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
-  const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
-  const newType = isAtEnd ? spec?.next ?? target.type : target.type;
-  const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
+  const isEmptyLine = d.suggest ? joinedRun(view(d), target).every(({ content }) => content!.every(isStruck)) : text.length === 0;
+  // What follows a joined line is what follows the line it joins.
+  const host = (d.suggest && joinHost(view(d), target)) || target;
+  const next = isAtEnd ? specOf(d, host.type)?.next : undefined;
+  const typeChange = next !== undefined && (next !== target.type || host !== target) ? { newBlockType: next, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
     // Without its children: reading those here would copy the whole list again for each line of inserted text.
@@ -1943,7 +1985,10 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
-    const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    const following = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    // The new line goes past what stays first, so that undo takes it back past that.
+    const moving = d.suggest ? following.filter((id) => !isStayingBehind(peekBlock(view(d), id)!)) : following;
+    if (moving.length < following.length) moveLineEnd(d, [newTextId], itemId, place.index + following.length);
     moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
@@ -1960,7 +2005,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
       return;
     }
   }
-  if (offset === 0 && !isEmptyLine) {
+  if (offset === 0 && !isEmptyLine && !isAtEnd) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
     const id = newBlockId(d);
     // Above a toggle's title is above the toggle.
