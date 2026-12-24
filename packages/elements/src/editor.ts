@@ -18,7 +18,7 @@ import {
 } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
-import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
+import { loadPasteReader, readWithLoaded } from "./paste-reader.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { createRefusedEditNotice, type RefusedEditDetail, type RefusedEditNotice } from "./refused-edit.ts";
 import { startShowing, stopShowing, tellAnswersChange } from "./shown-views.ts";
@@ -59,6 +59,8 @@ const NOTICE_FILL_DELAY = 150;
 const PASTE_NOTICES: Readonly<Record<PasteLoss, string>> = {
   formatting: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
   "too large": "What you copied is too large to paste at once. Paste it in smaller parts.",
+  "formatting not loaded": "The formatting of what you pasted couldn't be loaded, so it was pasted as plain text. To keep the formatting, undo and paste it again.",
+  "not loaded": "What reads this kind of content couldn't be loaded, so nothing was pasted. Paste it again.",
   refused: "This can't be pasted here. Put the cursor in another line of text, without selecting anything, and paste again.",
 };
 
@@ -605,11 +607,13 @@ export class MolatEditor extends ElementBase {
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
     // Pastes are read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
-    const schemaOfPastes = () => withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []);
+    const readPasted = (kind: "html" | "text") => (pasted: string) => readWithLoaded(kind, pasted, withSchema.schema, withSchema.customBlocks ?? []);
+    const isOwnReader = { html: !withSchema.readPastedHtml, text: !withSchema.readPastedText };
     const options: ViewOptions = {
       ...withSchema,
-      readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, schemaOfPastes())),
-      readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
+      readPastedHtml: withSchema.readPastedHtml ?? readPasted("html"),
+      readPastedText: withSchema.readPastedText ?? readPasted("text"),
+      loadPasteReader: withSchema.loadPasteReader ?? ((kind) => (isOwnReader[kind] ? loadPasteReader() : null)),
       onPasteLoss:
         withSchema.onPasteLoss ??
         ((loss) => {
@@ -631,6 +635,8 @@ export class MolatEditor extends ElementBase {
         refusedEdit.refused(refused);
       },
     });
+    // Ahead of the first paste. One that fails is tried again at the paste, which tells.
+    if (isOwnReader.html || isOwnReader.text) surface.addEventListener("focus", () => void (this.#view?.isReadOnly || loadPasteReader()?.catch(() => {})));
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
