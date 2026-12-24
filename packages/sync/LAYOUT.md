@@ -407,6 +407,15 @@ who press Enter in one item at the same moment get the same key up to there, so 
 lines put in at that place in the same change get keys right before the last one, so theirs stay together. Readers only
 compare keys, so older ones show the same order. Such keys are about five characters longer, and none is made past 40.
 
+To get the same key as another client, a new item's key is written like this: the key any new item would get there, the
+number of the line, the offset of the split, and a closing `V`. A number is base 62 after a letter for how many digits it
+has (`a` for one, `b` for two). The offset is counted before any text put in with the same change. If the next item's key
+begins with the first part, that part goes on as a key between the two until it no longer does. Example: the item `a0` has
+nothing after it, and its first line is split at 8: `a1`, `a0`, `a8` and `V` make `a1a0a8V`.
+
+This holds for one Enter each. When one person presses Enter several times in an item before the other's change arrives,
+only the first new item gets such a key from the item both split, so the later ones can still mix with the other person's.
+
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
 key, the binding gives that run of siblings fresh keys in the same transaction.
