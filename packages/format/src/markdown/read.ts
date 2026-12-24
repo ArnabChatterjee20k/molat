@@ -81,6 +81,16 @@ export function readInlineMarkdown(text: string): Inline[] {
   return withRunExtras(normalizeReadInlines(new MarkdownReader(undefined, tags).inline(first.children).content));
 }
 
+/** The blocks in each cell of a pipe table's row, without schema checks. Used to check the writer. */
+export function readTableRow(row: string): Draft[][] {
+  const width = row.split("|").length;
+  const { root, tags } = parse(`${"|a".repeat(width)}|\n${"|-".repeat(width)}|\n${row}`, undefined);
+  const [table] = root.children;
+  if (root.children.length !== 1 || table?.type !== "table" || table.children.length !== 2) return [];
+  const reader = new MarkdownReader(undefined, tags);
+  return table.children[1]!.children.map((cell) => reader.cell(cell.children));
+}
+
 /** The blocks a line of Markdown can become: a table of contents, and atom blocks the schema has, with a `fromMarkdown`. */
 function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | undefined): BlockDefinition[] {
   return [contentsLineBlock, ...blocks].filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
@@ -359,8 +369,7 @@ class MarkdownReader {
     const rows: SourceRow[] = node.children.map((row, r) => ({
       isHeader: r === 0,
       cells: row.children.slice(0, width).map((cell): SourceCell => {
-        // The id path read from the cell's line belongs to the first block in it.
-        return { isHeaderCell: false, colspan: 1, rowspan: 1, children: this.paragraph("paragraph", undefined, cell.children) };
+        return { isHeaderCell: false, colspan: 1, rowspan: 1, children: this.cell(cell.children) };
       }),
     }));
     const columns: SourceColumns[] = Array.from({ length: width }, (_, c): SourceColumns => {
@@ -370,24 +379,44 @@ class MarkdownReader {
     return tableDraft(rows, columns, undefined, this.budget) ?? { type: "table", children: [] };
   }
 
+  /** The blocks in a table's cell. */
+  cell(children: readonly PhrasingNode[]): Draft[] {
+    return this.paragraph("paragraph", undefined, children);
+  }
+
   /** A text block from inline content. An image in it becomes a block at its place, with the text before and after it in blocks of their own, as in HTML. */
   private paragraph(type: string, attrs: Draft["attrs"], children: readonly PhrasingNode[]): Draft[] {
-    const { content, images, names } = this.inline(children);
+    const { content, images, comments } = this.inline(children);
     const drafts: Draft[] = [];
+    // One id comment names the first block, wherever it is. Of several, each names what it is after.
+    const isNamedApart = images.length > 0 && comments.length > 1;
     let start = 0;
+    let nextComment = 0;
+    let imagesBefore = 0;
     const pushText = (end: number): void => {
       const isAfterImage = drafts.length > 0;
       const isBeforeImage = end < content.length || images.at(-1)?.at === end;
       const part = normalizeReadInlines(withoutBlanksAt(content.slice(start, end), isAfterImage, isBeforeImage));
-      if (part.length || images.length === 0) drafts.push({ type, ...(attrs ? { attrs } : {}), content: part });
+      const image = drafts.at(-1);
+      const text: Draft | undefined = part.length || images.length === 0 ? { type, ...(attrs ? { attrs } : {}), content: part } : undefined;
+      if (text) drafts.push(text);
+      // Where the text starts, after any blanks.
+      let textStart = start;
+      while (textStart < end && isBlankPiece(content[textStart]!)) textStart++;
+      for (; isNamedApart && comments[nextComment]?.imagesBefore === imagesBefore; nextComment++) {
+        const { at, names } = comments[nextComment]!;
+        const named = (at > textStart ? text : image) ?? text;
+        if (named) nameDraft(named, names);
+      }
+      imagesBefore++;
       start = end;
     };
     for (const image of images) {
       pushText(image.at);
       drafts.push(image.draft);
     }
-    if (images.length === 0 || start < content.length) pushText(content.length);
-    nameDraft(drafts[0]!, names);
+    pushText(content.length);
+    if (!isNamedApart) nameDraft(drafts[0]!, comments.at(-1)?.names);
     for (let i = 1; i < drafts.length; i++) drafts[i]!.isContinued = true;
     return drafts;
   }
@@ -411,11 +440,11 @@ class MarkdownReader {
     });
   }
 
-  /** The content of inline nodes, not normalized: `at` is where in it an image was. */
-  inline(nodes: readonly PhrasingNode[]): { content: Inline[]; images: { at: number; draft: Draft }[]; names?: BlockNames } {
+  /** The content of inline nodes, not normalized: `at` is where in it an image or an id comment was. */
+  inline(nodes: readonly PhrasingNode[]): { content: Inline[]; images: { at: number; draft: Draft }[]; comments: { at: number; imagesBefore: number; names: BlockNames }[] } {
     const content: Inline[] = [];
     const images: { at: number; draft: Draft }[] = [];
-    let names: BlockNames | undefined;
+    const comments: { at: number; imagesBefore: number; names: BlockNames }[] = [];
     /** Marks opened by inline HTML tags, which can close in a different Markdown node. */
     const tagStack: { name: string; mark: Mark | null }[] = [];
     /** How many tags of each name tagStack holds, so a close with none open skips the scan. */
@@ -452,8 +481,8 @@ class MarkdownReader {
       if (atomDepth === 0 && text) {
         const runs = runMarks(marks);
         const last = content[content.length - 1];
-        // A run under the same marks array as the one before joins it, unless an image is between them.
-        if (last && "text" in last && images.at(-1)?.at !== content.length && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
+        // A run under the same marks array as the one before joins it, unless an image or an id comment is between them.
+        if (last && "text" in last && images.at(-1)?.at !== content.length && comments.at(-1)?.at !== content.length && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
         else {
           endRun();
           content.push(withMarks({ text }, runs));
@@ -496,7 +525,8 @@ class MarkdownReader {
     const html = (value: string, marks: readonly Mark[]): void => {
       const read = readNameComment(value);
       if (read) {
-        names = read;
+        endRun();
+        comments.push({ at: content.length, imagesBefore: images.length, names: read });
         return;
       }
       const tag = readTag(value);
@@ -587,8 +617,15 @@ class MarkdownReader {
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
     endRun();
-    return names ? { content, images, names } : { content, images };
+    return { content, images, comments };
   }
+}
+
+const isCode = (piece: Inline): boolean => piece.marks?.some(({ type }) => type === "code") ?? false;
+
+/** Whether nothing of a piece is left next to an image (see withoutBlanksAt). */
+function isBlankPiece(piece: Inline): boolean {
+  return "text" in piece ? !isCode(piece) && leadingBlanks(piece.text) === piece.text.length : piece.type === "hard_break";
 }
 
 /** `content` without the spaces and line breaks next to an image, at the ends that are next to one. Code keeps its spaces. */
@@ -597,7 +634,7 @@ function withoutBlanksAt(content: readonly Inline[], isAfterImage: boolean, isBe
   /** What is left of a piece at an end; null when it is all blank. */
   const trimmed = (piece: Inline, blanksOf: (text: string) => [from: number, to: number]): Inline | null => {
     if (!("text" in piece)) return piece.type === "hard_break" ? null : piece;
-    if (piece.marks?.some(({ type }) => type === "code")) return piece;
+    if (isCode(piece)) return piece;
     const text = piece.text.slice(...blanksOf(piece.text));
     return text === "" ? null : { ...piece, text };
   };
