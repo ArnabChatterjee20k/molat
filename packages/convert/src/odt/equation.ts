@@ -7,13 +7,16 @@ import { childElements, decodeXmlBytes, escapeText, firstChild, parseXml, textOf
 /** How LibreOffice names its notation. */
 const starMathEncoding = "StarMath 5.0";
 
-/** The content.xml of a formula object; null when the TeX can't be drawn. */
+/** The content.xml of a formula object; null when the TeX can't be drawn, there or in StarMath, or gives more than we read back. */
 export function equationXml(tex: string, isBlock: boolean): string | null {
   const reading = readTex(tex);
   if (!reading.ok) return null;
+  const notation = starMath(reading.math);
+  if (notation === null) return null;
   const end = "</semantics></math>";
   const markup = mathMarkup(reading.math, tex, isBlock);
-  return `${xmlDeclaration}${markup.slice(0, -end.length)}<annotation encoding="${starMathEncoding}">${escapeText(starMath(reading.math))}</annotation>${end}`;
+  const xml = `${xmlDeclaration}${markup.slice(0, -end.length)}<annotation encoding="${starMathEncoding}">${escapeText(notation)}</annotation>${end}`;
+  return new TextEncoder().encode(xml).length > maxEquationBytes ? null : xml;
 }
 
 // ---- StarMath ----
@@ -32,11 +35,33 @@ const brackets: ReadonlyMap<string, string> = new Map([["(", "("], [")", ")"], [
 
 /** In quotes everything but `"` and `\` is just its characters, so no part of a formula can be taken for a command. Those two are written as signs that look the same. */
 const quoted = (text: string): string => `"${text.replaceAll("\u00a0", " ").replaceAll('"', "”").replaceAll("\\", "∖")}"`;
-const group = (node: MathNode): string => `{ ${starMath(node)} }`;
+const group = (node: MathNode): string => `{ ${notationOf(node)} }`;
 const isStretchyFence = (node: MathNode): boolean => node.tag === "mo" && node.attributes?.fence === "true";
 
-/** A formula in StarMath, on one line. As deep as the formula, which `readTex` caps. */
-export function starMath(math: MathNode): string {
+/** The most cells that short table rows may be filled up with. A row of a few characters in a wide table needs thousands. */
+const maxFilledCells = 1_000;
+
+/** A formula in StarMath, on one line; null when its tables are too uneven. */
+export function starMath(math: MathNode): string | null {
+  let filled = 0;
+  const pending = [math];
+  while (pending.length > 0) {
+    const { tag, children = [] } = pending.pop()!;
+    if (tag === "mtable") {
+      const width = widthOf(children);
+      for (const row of children) filled += width - (row.children?.length ?? 0);
+      if (filled > maxFilledCells) return null;
+    }
+    for (const child of children) pending.push(child);
+  }
+  return notationOf(math);
+}
+
+/** How many cells the longest row has. */
+const widthOf = (rows: readonly MathNode[]): number => rows.reduce((width, { children = [] }) => Math.max(width, children.length), 1);
+
+/** Writes each part once: work done twice on a level would double with every level. As deep as the formula, which `readTex` caps. */
+function notationOf(math: MathNode): string {
   if (math.tag === "mrow" || math.tag === "mstyle" || math.tag === "mtd") return rowOf(math.children ?? []);
   return rowOf([math]);
 }
@@ -141,17 +166,16 @@ function wordOf(node: MathNode): string {
 
 const baseOf = (base: MathNode): string => largeSignOf(base) ?? group(base);
 
-/** `{ a } underbrace { n }`: what a brace is labelled with is part of it. */
-function braced(node: MathNode, label: string): string | null {
+/** The word for a brace over or under something; undefined for any other node. */
+function braceOf(node: MathNode): string | undefined {
   const mark = node.attributes?.accentunder || node.attributes?.accent ? node.children![1]!.text : undefined;
-  if (mark !== "⏟" && mark !== "⏞") return null;
-  return `{ ${group(node.children![0]!)} ${mark === "⏟" ? "underbrace" : "overbrace"} ${label} }`;
+  return mark === "⏟" ? "underbrace" : mark === "⏞" ? "overbrace" : undefined;
 }
 
 function accented(node: MathNode): string {
   const [base, mark] = node.children!;
-  const brace = braced(node, "{}");
-  if (brace) return brace;
+  const brace = braceOf(node);
+  if (brace) return `{ ${group(base!)} ${brace} {} }`;
   if (node.tag === "munder") return `underline ${group(base!)}`;
   const word = (mark!.attributes?.stretchy === "true" ? wideAccentWords : accentWords).get(mark!.text!);
   return word ? `${word} ${group(base!)}` : `{ ${group(base!)} csup { ${quoted(mark!.text!)} } }`;
@@ -161,14 +185,15 @@ function withLimits(base: MathNode, below: MathNode | undefined, above: MathNode
   const sign = largeSignOf(base);
   if (sign) return `${sign}${below ? ` from ${group(below)}` : ""}${above ? ` to ${group(above)}` : ""}`;
   const label = below && above ? undefined : (below ?? above);
-  const brace = label && braced(base, group(label));
-  if (brace) return brace;
+  const brace = braceOf(base);
+  // What a brace is labelled with is part of it.
+  if (label && brace) return `{ ${group(base.children![0]!)} ${brace} ${group(label)} }`;
   return `{ ${group(base)}${below ? ` csub ${group(below)}` : ""}${above ? ` csup ${group(above)}` : ""} }`;
 }
 
 function tableOf(table: MathNode): string {
   const rows = (table.children ?? []).map(({ children = [] }) => children);
-  const width = Math.max(1, ...rows.map((cells) => cells.length));
+  const width = widthOf(table.children ?? []);
   const cellOf = (cell: MathNode | undefined): string => {
     const align = cell?.attributes?.columnalign;
     const word = align === "left" ? "alignl " : align === "right" ? "alignr " : "";
@@ -183,7 +208,7 @@ function tableOf(table: MathNode): string {
 export type ReadEquation = { readonly tex: string } | { readonly text: string };
 
 /** Bigger than any real formula. */
-const maxEquationBytes = 1_000_000;
+export const maxEquationBytes = 1_000_000;
 
 /**
  * Reads the content.xml of an embedded object; null when it isn't a formula, or is one that says nothing.
@@ -191,8 +216,6 @@ const maxEquationBytes = 1_000_000;
  * TeX in the formula. It counts only while the formula is still the one we wrote for it.
  */
 export function readEquation(bytes: Uint8Array, description: string): ReadEquation | null {
-  // Embedded sheets and charts are content.xml files too, and can be large.
-  if (bytes.length > maxEquationBytes) return null;
   const source = decodeXmlBytes(bytes);
   if (!/<(?:[\w.-]+:)?math[\s>]/.test(source.slice(0, 2_000))) return null;
   let math: XmlElement;
@@ -217,6 +240,37 @@ export function readEquation(bytes: Uint8Array, description: string): ReadEquati
     const reading = readTex(description);
     if (reading.ok && starMath(reading.math) === notation) return { tex: description };
   }
-  const shown = notation || textOf((semantics && childElements(semantics)[0]) ?? math).replace(/\s+/g, " ").trim();
+  const shown = notation || plainForm((semantics && childElements(semantics)[0]) ?? math).trim();
   return shown === "" ? null : { text: shown };
+}
+
+/** A formula's characters, with its fractions, roots and scripts told apart: `1/2` and not `12`. As deep as the XML, which `parseXml` caps. */
+function plainForm(element: XmlElement): string {
+  const parts = childElements(element).map(plainForm);
+  if (parts.length === 0) return textOf(element).replace(/\s+/g, " ");
+  const [base = "", first = "", second = ""] = parts;
+  const grouped = (part: string): string => (part.length > 1 ? `(${part})` : part);
+  switch (element.name) {
+    case "math:mfrac":
+      return `(${grouped(base)}/${grouped(first)})`;
+    case "math:msqrt":
+      return `√(${parts.join("")})`;
+    case "math:mroot":
+      return `√[${first}](${base})`;
+    case "math:msub":
+    case "math:munder":
+      return `${base}_${grouped(first)}`;
+    case "math:msup":
+    case "math:mover":
+      return `${base}^${grouped(first)}`;
+    case "math:msubsup":
+    case "math:munderover":
+      return `${base}_${grouped(first)}^${grouped(second)}`;
+    case "math:mtable":
+      return `[${parts.join("; ")}]`;
+    case "math:mtr":
+      return parts.join(", ");
+    default:
+      return parts.join("");
+  }
 }

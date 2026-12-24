@@ -8,8 +8,8 @@ export interface ZipLimits {
   readonly maxEntries: number;
   /** Largest total size of the entries returned, in bytes. */
   readonly maxUnpackedBytes: number;
-  /** Which entries to return, by name. */
-  readonly isNeeded: (name: string) => boolean;
+  /** Which entries to return, by name and the size they declare. */
+  readonly isNeeded: (name: string, size: number) => boolean;
 }
 
 /** Why a package was refused: not a zip we can read, or past a limit. */
@@ -76,7 +76,7 @@ export function readZip(data: Uint8Array, limits: ZipLimits): Map<string, Uint8A
     compressedTotal += sizes.compressed;
     if (compressedTotal > length || localHeaders.has(sizes.localHeader)) throw tooLarge("Entries overlap.");
     localHeaders.add(sizes.localHeader);
-    if (limits.isNeeded(name)) entries.push({ name, method, ...sizes });
+    if (limits.isNeeded(name, sizes.original)) entries.push({ name, method, ...sizes });
   }
 
   const files = new Map<string, Uint8Array>();

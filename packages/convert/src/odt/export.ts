@@ -277,7 +277,9 @@ function equationFrame(tex: string, isBlock: boolean, ctx: ExportContext): strin
 function mathBlockXml(block: Block, place: Placement, ctx: ExportContext): string {
   const frame = equationFrame(texOf(block.attrs), true, ctx);
   if (frame === null) return codeBlockXml(mathBlockAsCode(block), ctx);
-  return paragraphElement("text:p", { "text:style-name": paragraphStyle({ ...place, align: place.align ?? "center" }, ctx) }, frame, ctx);
+  // In a list its bullet would go to the middle with it, and in a table the column would be read as centered.
+  const isFree = !place.isInList && place.style !== "tableCell" && place.style !== "tableHeading";
+  return paragraphElement("text:p", { "text:style-name": paragraphStyle({ ...place, align: place.align ?? (isFree ? "center" : undefined) }, ctx) }, frame, ctx);
 }
 
 // ---- Blocks ----

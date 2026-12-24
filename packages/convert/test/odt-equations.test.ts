@@ -64,6 +64,7 @@ describe("equations in .odt files", () => {
     expect(await read(`<!DOCTYPE m:math SYSTEM "math.dtd"><m:math ${ns}><m:semantics><m:mi>y</m:mi><m:annotation encoding="StarMath 5.0">y over 2</m:annotation></m:semantics></m:math>`)).toEqual(around(code("y over 2")));
     expect(await read(`<m:math ${ns}><m:semantics><m:mi>y</m:mi><m:annotation encoding="application/x-tex">y_1</m:annotation></m:semantics></m:math>`)).toEqual(around(math("y_1")));
     expect(await read(`<m:math ${ns}><m:mi>y</m:mi><m:mo>+</m:mo><m:mn>1</m:mn></m:math>`)).toEqual(around(code("y+1")));
+    expect(await read(`<m:math ${ns}><m:mfrac><m:mn>1</m:mn><m:mn>2</m:mn></m:mfrac><m:msup>\n<m:mi>x</m:mi> <m:mrow><m:mi>a</m:mi><m:mo>+</m:mo><m:mn>1</m:mn></m:mrow></m:msup><m:msqrt><m:mi>y</m:mi></m:msqrt></m:math>`)).toEqual(around(code("(1/2)x^(a+1)√(y)")));
     for (const broken of [`<m:math ${ns}><m:mi>`, "<office:document-content/>", "", `<m:math ${ns}/>`]) expect(await read(broken), broken).toEqual([text("a b")]);
   });
 
@@ -79,6 +80,58 @@ describe("equations in .odt files", () => {
       path.startsWith("Equation") ? `<math ${ns}><semantics><mi>x</mi><annotation encoding="application/x-tex">${"y".repeat(100_000)}</annotation></semantics></math>` : xml.replace(/<draw:frame.*<\/draw:frame>/, (frame) => frame.repeat(1_000)),
     );
     await expect(importOdt(file)).rejects.toMatchObject({ code: "too_large" });
+  });
+
+  // Work done twice on each level would double with every level, and a short row in a wide table is filled up.
+  const nested = (open: string, close = "}", depth = 12): string => {
+    const one = open.repeat(depth) + "a" + close.repeat(depth);
+    return Array(Math.floor(9_900 / (one.length + 1))).fill(one).join(" ");
+  };
+  it.each([
+    ["\\lim_{", nested("\\lim_{")],
+    ["\\overset{", nested("\\overset{", "}{b}")],
+    ["\\overset{b}{", nested("\\overset{b}{")],
+    ["\\underset{", nested("\\underset{", "}{b}")],
+    ["\\underbrace{", nested("\\underbrace{")],
+    ["\\underbrace{b}_{", nested("\\underbrace{b}_{")],
+    ["\\overbrace{b}_{ }^{", nested("\\overbrace{b}_{c}^{")],
+    ["\\sum_{", nested("\\sum_{")],
+    ["{ }_{ }^{", nested("{b}_{c}^{")],
+    ["\\overleftarrow{", nested("\\overleftarrow{")],
+    ["\\boxed{", nested("\\boxed{", "}", 8)],
+    ["\\left(", nested("\\left(", "\\right)")],
+    ["a table in a table", nested("\\begin{matrix}a&b\\\\", "\\end{matrix}", 8)],
+    ["one wide row and many short ones", `\\begin{matrix}${"&".repeat(4_900)}${"\\\\".repeat(2_400)}\\end{matrix}`],
+  ])("take time in step with their length: %s", async (_name, tex) => {
+    expect(readTex(tex).ok).toBe(true);
+    const many = doc(...Array.from({ length: 5 }, (_, i) => equation(tex, `m${i}`)));
+    const written = await timeFastestAsync(() => exportOdt(many));
+    expect(written.ms).toBeLessThan(timeBudgetMs());
+    expect(written.value.length).toBeLessThan(1_000_000);
+    // Its TeX is only in the description, so reading it means writing it again to compare.
+    const file = zipSync(
+      Object.fromEntries(
+        Object.entries(unzipText(await exportOdt(doc(...Array.from({ length: 5 }, (_, i) => equation("x", `m${i}`)))))).map(([path, xml]) => [
+          path,
+          strToU8(path.startsWith("Equation") ? '<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>x</mi><annotation encoding="StarMath 5.0">x</annotation></semantics></math>' : xml.replaceAll("<svg:desc>x<", () => `<svg:desc>${tex.replaceAll("&", "&amp;")}<`)),
+        ]),
+      ),
+    );
+    expect((await timeFastestAsync(() => importOdt(file))).ms).toBeLessThan(timeBudgetMs());
+  }, 60_000);
+
+  it("leave a column as it was, and words beside a formula in its frame", async () => {
+    const table: Block = { id: "t", type: "table", children: [{ id: "r", type: "table_row", children: [p(text("x")), equation("y")].map((block, i) => ({ id: `c${i}`, type: "table_cell", children: [block] })) }] };
+    const back = await importOdt(await exportOdt(doc(table)));
+    expect(JSON.stringify(back)).not.toContain('"align":"');
+    const file = await savedAgain([p(text("a "), math("x"))], (xml) => xml.replace("</draw:frame>", "<draw:text-box><text:p>words</text:p></draw:text-box></draw:frame>"));
+    expect(JSON.stringify(await importOdt(file))).toContain("words");
+  });
+
+  it("don't have the reader unpack large embedded sheets", async () => {
+    const files = unzipText(await exportOdt(doc(p(text("a")))));
+    const file = zipSync({ ...Object.fromEntries(Object.entries(files).map(([path, xml]) => [path, strToU8(xml)])), "Object 1/content.xml": new Uint8Array(3_000_000) });
+    expect((await importOdt(file, { maxUnpackedBytes: 1_000_000 })).blocks).toHaveLength(1);
   });
 
   it("past the most a file holds are written as code", async () => {

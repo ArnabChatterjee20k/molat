@@ -10,7 +10,7 @@ import { isExportableImageSrc } from "../url.ts";
 import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, textOf, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { isInlineEquationName, isQuoteSectionName, listStyleNames } from "./conventions.ts";
-import { readEquation, type ReadEquation } from "./equation.ts";
+import { maxEquationBytes, readEquation, type ReadEquation } from "./equation.ts";
 import { emptyElement, lengthInPixels, listNumber, readOdtStyles, type OdtStyles, type ParagraphLook } from "./styles.ts";
 
 export interface OdtImportOptions {
@@ -81,12 +81,14 @@ type PackageFiles = ReadonlyMap<string, Uint8Array>;
 
 /** More entries than any real document has. */
 const maxEntries = 10_000;
-/** The parts we read, embedded objects (a formula is one) and pictures: programs keep them in different folders, and stand-ins for embedded objects have no extension. */
-const neededPart = /^(content\.xml|styles\.xml|.+\/content\.xml|META-INF\/manifest\.xml|ObjectReplacements\/.+|.+\.(png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf))$/i;
+/** The parts we read, and pictures: programs keep them in different folders, and stand-ins for embedded objects have no extension. */
+const neededPart = /^(content\.xml|styles\.xml|META-INF\/manifest\.xml|ObjectReplacements\/.+|.+\.(png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf))$/i;
+/** An embedded object: a formula, or a sheet or chart, which can be large. */
+const objectPart = /.\/content\.xml$/i;
 
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
   try {
-    return readZip(bytes, { maxEntries, maxUnpackedBytes, isNeeded: (name) => neededPart.test(name) });
+    return readZip(bytes, { maxEntries, maxUnpackedBytes, isNeeded: (name, size) => neededPart.test(name) || (objectPart.test(name) && size <= maxEquationBytes) });
   } catch (error) {
     if (error instanceof ZipError && error.reason === "too_large") {
       throw new OdtImportError(
@@ -661,7 +663,8 @@ function readFrame(frame: XmlElement, place: Place, ctx: ReadContext): MutableBl
 /** The formula a frame holds, or null. */
 function equationIn(frame: XmlElement, ctx: ReadContext): ReadEquation | null {
   const href = firstChild(frame, "draw:object")?.attrs["xlink:href"];
-  if (!href || /^[a-z]+:/i.test(href)) return null;
+  // Words in the frame are worth more than the formula.
+  if (!href || /^[a-z]+:/i.test(href) || firstChild(frame, "draw:text-box")) return null;
   const path = `${packagePath(href).replace(/\/$/, "")}/content.xml`;
   let equation = ctx.equations.get(path);
   if (equation === undefined) {
