@@ -189,9 +189,8 @@ const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
     if (!connection.isOnline) return "offline";
     return anaComments.waitingCount > 0 ? "syncing" : "synced";
   },
-  get pendingChanges() {
-    return connection.waitingIn(ydocA) + anaComments.waitingCount;
-  },
+  // How many isn't told: each key press would count as one.
+  pendingChanges: 0,
   lastSyncedAt: Date.now(),
   error: null,
   onChange: (listener) => {
@@ -212,11 +211,9 @@ showReadOnly();
 const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
 const waiting = document.getElementById("waiting-changes")!;
 syncSource.onChange(() => {
-  const { status, pendingChanges } = syncSource;
-  if (status === "synced") syncSource.lastSyncedAt = Date.now();
+  if (syncSource.status === "synced") syncSource.lastSyncedAt = Date.now();
   syncToggle.textContent = connection.isOnline ? "Go offline" : "Go online";
-  waiting.hidden = connection.isOnline;
-  waiting.textContent = `${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} waiting`;
+  waiting.hidden = connection.isOnline || connection.waitingIn(ydocA) + anaComments.waitingCount === 0;
 });
 (document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
 syncToggle.addEventListener("click", () => {

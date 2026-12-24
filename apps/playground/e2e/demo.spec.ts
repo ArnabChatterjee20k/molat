@@ -452,10 +452,11 @@ test("Go offline holds both sides' edits back, and they merge when Ana is back o
 
   await page.getByRole("button", { name: "Go offline" }).click();
   await expect(badge).toContainText("Offline");
-  await expect(waiting).toHaveText("0 changes waiting");
+  await expect(waiting).toBeHidden();
   await a.select("start");
   await page.keyboard.type("Ana");
-  await expect(waiting).toHaveText("3 changes waiting");
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toHaveText("Your edits are waiting");
   await b.select("title");
   await page.keyboard.type(" (Ben)");
   await expect(a.block("start")).toHaveText("Start writing here: Ana");
@@ -463,7 +464,7 @@ test("Go offline holds both sides' edits back, and they merge when Ana is back o
   // Each has its own edit and not the other's. Ben's edits aren't Ana's to send.
   await expect(b.block("start")).toHaveText("Start writing here:");
   await expect(a.block("title")).toHaveText("Welcome to Molat");
-  await expect(waiting).toHaveText("3 changes waiting");
+  await expect(waiting).toBeVisible();
 
   await page.getByRole("button", { name: "Go online" }).click();
   await expect(badge).toContainText("Synced");
@@ -518,9 +519,8 @@ for (const width of [1280, 375]) {
     await page.keyboard.type("Keep it.");
     await page.keyboard.press("ControlOrMeta+Enter");
     await expect(comments).toHaveText(["Rename?", "Keep it."]);
-    await expect(waiting).toHaveText("1 change waiting");
+    await expect(waiting).toBeVisible();
     await page.getByRole("button", { name: "Resolve", exact: true }).click();
-    await expect(waiting).toHaveText("2 changes waiting");
     await expect(page.locator("#pane-a-panel .molat-comment-resolved")).toBeVisible();
     await expect(a.block("title")).toHaveText("Welcome to Molat");
 
@@ -570,7 +570,7 @@ test("Ana's waiting replies stay in view when the connection drops again before 
     toggle.click();
     toggle.click();
   });
-  await expect(page.locator("#waiting-changes")).toHaveText("3 changes waiting");
+  await expect(page.locator("#waiting-changes")).toBeVisible();
   await expect(page.locator("#pane-a-panel .molat-comment-replies")).toHaveText("3 replies");
   await page.keyboard.press("ControlOrMeta+Alt+KeyM");
   await expect(bodies).toHaveText(["Rename?", "One", "Two", "Three"]);
