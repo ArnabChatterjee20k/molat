@@ -62,7 +62,7 @@ for (const [name, run] of [
     await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
     await page.keyboard.press("Control+Shift+z");
     await expect(listed.first()).toBeVisible();
-    expect(await surface(page).innerText()).toBe(suggested);
+    await expect.poll(() => surface(page).innerText()).toBe(suggested);
   });
 }
 
@@ -116,12 +116,12 @@ for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: fals
     await surface(page).focus();
     await page.keyboard.press("Control+z");
     await expect.poll(suggested).toBe(0);
-    expect(await surface(page).innerText()).toBe(before);
+    await expect.poll(() => surface(page).innerText()).toBe(before);
     // The line asked to accept or reject what is gone now.
     await expect(status(page)).toHaveText("");
     await page.keyboard.press("Control+Shift+z");
     await expect.poll(suggested).toBe(count);
-    expect(await surface(page).innerText()).toBe(after);
+    await expect.poll(() => surface(page).innerText()).toBe(after);
   });
 }
 
