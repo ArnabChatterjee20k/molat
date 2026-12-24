@@ -148,7 +148,7 @@ describe("a line with a reference image whose address comes later", () => {
 
   // Everything at once, so the lines are read together: each has to be matched with what it became.
   const text = "First line.\n\n![only][1]\n\nonly\n\nSee ![a][1] and ![b][2] here.\n\n![start][1] then [words][3].\n\n**Bold** ![mid][2] and *rest* of it.\n\n# Title ![t][1]\n\n- item ![i][1] one\n\n  ![second][2]\n\n  - nested ![n][2] two\n\n  tail ![t][1]\n- last\n\n> quoted ![q][1]\n\n| A |\n| --- |\n| cell ![c][2] |\n\nEnd.\n\n";
-  const words = ["First", "here", "then", "of it", "Title", "one", "two", "tail", "last", "quoted", "cell", "End"];
+  const words = ["First", "See", "then", "Bold", "Title", "item", "nested", "tail", "last", "quoted", "cell", "End"];
 
   test.each([1, 7, Number.POSITIVE_INFINITY])("keeps the block of every line that has text (pieces of %i)", (size) => {
     for (const options of [{}, { actor: agent }, { asSuggestion: { author: agent } }]) {
@@ -169,9 +169,40 @@ describe("a line with a reference image whose address comes later", () => {
     const id = idOf(streaming.editor, "See");
     for (const definition of ["[2]: https://example.com/2.png\n\n", "[3]: https://example.com/3\n\n", "[1]: https://example.com/1.png\n\n"]) {
       push(streaming.session, definition);
-      expect(idOf(streaming.editor, "here")).toBe(id);
+      expect(idOf(streaming.editor, "See")).toBe(id);
     }
     expect(shapeOf(finish(streaming))).toEqual(readWhole(`See ![a][1] and ![b][2] in [here][3].\n\n${definitions}`));
+  });
+
+  test.each([
+    ["Compare ![before](https://e.com/1) ![after][2]\n\n", "[2]: https://e.com/2\n\n"],
+    ["Made by [![logo][logo]][home]\n\n", "[logo]: https://e.com/2\n\n[home]: https://e.com/3\n\n"],
+    ["One ![a][1] two ![b][2] **three** ![c][1]![d][2]\n\n", "[1]: https://e.com/1\n\n[2]: https://e.com/2\n\n"],
+    ["- ![a][1] ![b][2]\n- ![same](https://e.com/1) ![same][1] x ![same][1]\n\nMore.\n\n", "[2]: https://e.com/2\n\n[1]: https://e.com/1\n\n"],
+  ])("arrives to its end wherever the caret is: %s", (line, late) => {
+    const whole = `${line}${late}Last words.\n`;
+    for (const options of [{}, { actor: agent }, { asSuggestion: { author: agent } }]) {
+      for (let place = 0; place < 60; place++) {
+        const streaming = setup(options);
+        const { editor, session } = streaming;
+        push(session, line);
+        const spots: { blockId: string; offset: number }[] = [];
+        const stack = [...editor.doc.blocks];
+        for (let block = stack.shift(); block; block = stack.shift()) {
+          stack.push(...(block.children ?? []));
+          const { id, content } = block;
+          const length = content?.reduce((sum, inline) => sum + ("text" in inline ? inline.text.length : 1), 0) ?? -1;
+          for (let offset = 0; offset <= length; offset += 3) spots.push({ blockId: id, offset });
+        }
+        const caret = spots[place];
+        if (!caret) break;
+        expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: caret, head: caret } }).ok).toBe(true);
+        push(session, `${late}Last words.\n`, 10);
+        // Only a line that the caret is in may stay when it is empty.
+        const withoutEmpty = (value: string): string => value.replaceAll('{"type":"paragraph","content":[]},', "").replaceAll(',{"type":"paragraph","content":[]}', "");
+        expect(withoutEmpty(JSON.stringify(shapeOf(finish(streaming))))).toBe(JSON.stringify(readWhole(whole)));
+      }
+    }
   });
 
   test("a cancel after it takes the images out too, and one undo as well", () => {

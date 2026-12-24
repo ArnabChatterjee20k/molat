@@ -342,8 +342,12 @@ class Session implements StreamSession {
   }
 
   #noteParted(before: readonly Block[], after: readonly Block[]): void {
-    const line = after.find(({ id, content }) => content && before.some((block) => block.id === id));
-    if (line) for (const { id, content } of after) if (content && !before.some((block) => block.id === id)) this.#partedFrom.set(id, this.#partedFrom.get(line.id) ?? line.id);
+    const ids = new Set(before.map(({ id }) => id));
+    let line: BlockId | undefined;
+    for (const { id, content } of after) {
+      if (ids.has(id)) line = content ? (this.#partedFrom.get(id) ?? id) : undefined;
+      else if (content && line !== undefined) this.#partedFrom.set(id, line);
+    }
   }
 
   /** Whether text that an image was to part from its line is still in it, with a link as it was written. */

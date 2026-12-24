@@ -241,21 +241,14 @@ export class StreamReferences {
 
   #alignLine(before: readonly Block[], after: readonly Block[], parentId: BlockId | null, revising: Revising): readonly Block[] {
     if (isAllSameKind(before, after)) return before.map((block, i) => this.#pair(block, after[i]!, revising));
-    // Someone may be in the line's text, so its block stays, and images go in beside it. Of text that an image parts,
-    // the last piece stays in the block: that is where people go on typing. An image gives way when text needs its place.
-    const aligned: Block[] = [];
-    let last = before.length - 1;
-    for (let i = after.length - 1; i >= 0; i--) {
-      const block = after[i]!;
-      let at = last;
-      if (block.content) while (at >= 0 && !before[at]!.content) at--;
-      const held = before[at];
-      if (held && !held.children && isSameKind(held, block)) {
-        aligned.push(block.content ? { ...held, content: block.content } : held);
-        last = at - 1;
-      } else aligned.push(this.#options.withFreshIds(block));
-    }
-    aligned.reverse();
+    // Someone may be in the line's text, so its block stays, with the text up to the first image that parts it. What comes
+    // after is split off, and the images go in beside it.
+    const kept = pairLine(before, after);
+    const aligned = after.map((block, i): Block => {
+      const held = kept.get(i);
+      if (!held) return this.#options.withFreshIds(block);
+      return block.content ? { ...held, content: block.content } : held;
+    });
     aligned.forEach(({ id }, i) => (i === 0 ? revising.before.delete(id) : revising.before.add(id)));
     revising.edits.push({ type: "blocks", parentId, before, after: aligned });
     return aligned;
@@ -291,6 +284,49 @@ function linesOf(blocks: readonly Block[], continued: ReadonlySet<BlockId>): Blo
     else lines.push([block]);
   }
   return lines;
+}
+
+/**
+ * The blocks of a line that stay, by the index of what they become. The images that are there already say which text
+ * became what: each text is now the texts and images up to the next of them. None stay when that can't be told, as with
+ * the same image many times.
+ */
+function pairLine(before: readonly Block[], after: readonly Block[]): ReadonlyMap<number, Block> {
+  return pairFrom(before, after, false) ?? pairFrom(before, after, true) ?? new Map();
+}
+
+function pairFrom(before: readonly Block[], after: readonly Block[], isFromEnd: boolean): ReadonlyMap<number, Block> | null {
+  const kept = new Map<number, Block>();
+  const indexes = after.map((_, i) => i);
+  const [old, rest] = isFromEnd ? [[...before].reverse(), indexes.reverse()] : [before, indexes];
+  let next = 0;
+  /** The text whose parts come now, and the first of them. */
+  let text: Block | null = null;
+  let first: number | undefined;
+  const endText = (): void => {
+    if (text && first !== undefined) kept.set(first, text);
+    text = null;
+    first = undefined;
+  };
+  const isPart = (i: number): boolean => {
+    if (!text || (after[i]!.content && !isSameKind(text, after[i]!))) return false;
+    if (after[i]!.content && (isFromEnd || first === undefined)) first = i;
+    return true;
+  };
+  for (const block of old) {
+    if (block.children || (block.content && text)) return null;
+    if (block.content) {
+      text = block;
+      continue;
+    }
+    while (next < rest.length && !isSameKind(block, after[rest[next]!]!)) if (!isPart(rest[next++]!)) return null;
+    if (next === rest.length) return null;
+    endText();
+    kept.set(rest[next++]!, block);
+  }
+  while (next < rest.length) if (!isPart(rest[next++]!)) return null;
+  endText();
+  return kept;
 }
 
 /** The ids that blocks `ids` names have in `given`, which are the blocks `read` under other ids. */

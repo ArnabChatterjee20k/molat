@@ -41,29 +41,74 @@ export function planEdit(doc: Doc, edit: BlockEdit, isInUse: (id: BlockId) => bo
   const held = siblings.slice(place.index, place.index + before.length);
   if (place.parentId !== parentId || held.length !== before.length || !held.every((block, i) => block.id === before[i]!.id && isSameBlock(block, before[i]!))) return { state: "changed" };
   const suggestion = newWith(doc, held[0]!.id);
-  const staying = new Set(edit.after.map(({ id }) => id));
-  const left = held.filter(({ id }) => !staying.has(id));
-  const emptied = left.filter(({ id, content }) => content && isInUse(id)).map((block) => ({ ...block, content: [] }));
-  const after = [...edit.after.map((block) => (suggestion ? { ...block, suggestion } : block)), ...emptied];
+  const after = withLinesInUse(held, edit.after, isInUse).map((block) => (suggestion ? { ...block, suggestion } : block));
+  const heldById = new Map(held.map((block) => [block.id, block]));
   const ops: Operation[] = [];
-  const contentOf = new Map(held.map(({ id, content }) => [id, content]));
-  // The new ones first: a container may not be left empty in between.
-  let index = place.index;
-  let next = 0;
-  for (const block of after) {
-    const content = contentOf.get(block.id);
-    if (!contentOf.has(block.id)) ops.push({ type: "insert_block", parentId, index: index++, block });
-    else {
-      // Those that go are still there, before the ones that stay.
-      while (held[next]!.id !== block.id) index++, next++;
-      index++;
-      next++;
-      if (content && block.content && !isSameValue(content, block.content)) append(ops, contentOps(block.id, content, block.content, suggestion));
+  /** The new blocks that are split off a text, by the id of that text. */
+  const parts = partsOf(after, heldById);
+  const isPart = new Set<BlockId>();
+  for (const [id, texts] of parts) {
+    const all = texts.flatMap(({ content }) => content!);
+    const { content, attrs } = heldById.get(id)!;
+    if (!isSameValue(content, all)) append(ops, contentOps(id, content!, all, suggestion));
+    let offset = all.reduce((sum, inline) => sum + lengthOf(inline), 0);
+    for (const part of texts.slice(1).reverse()) {
+      isPart.add(part.id);
+      offset -= part.content!.reduce((sum, inline) => sum + lengthOf(inline), 0);
+      ops.push({ type: "split_block", blockId: id, offset, newBlockId: part.id });
+      if (suggestion) ops.push({ type: "set_block", blockId: part.id, blockType: part.type, ...(attrs ? { attrs } : {}), suggestion });
     }
+  }
+  // The new ones first: a container may not be left empty in between. Those that go are still there.
+  const present = held.flatMap(({ id }) => [id, ...(parts.get(id) ?? []).slice(1).map((part) => part.id)]);
+  let passed = 0;
+  let added = 0;
+  for (const block of after) {
+    if (heldById.has(block.id) || isPart.has(block.id)) {
+      while (present[passed] !== block.id) passed++;
+      passed++;
+    } else ops.push({ type: "insert_block", parentId, index: place.index + passed + added++, block });
   }
   const stays = new Set(after.map(({ id }) => id));
   for (const { id } of held) if (!stays.has(id)) ops.push({ type: "remove_block", blockId: id });
   return { state: "possible", ops, replaces: { parentId, index: place.index, before: before.map(({ id }) => id), after } };
+}
+
+/** `after`, with each text of `held` that goes but that someone is in: it stays where it was, without text. */
+function withLinesInUse(held: readonly Block[], after: readonly Block[], isInUse: (id: BlockId) => boolean): readonly Block[] {
+  const places = new Map(after.map(({ id }, i) => [id, i]));
+  const all: Block[] = [];
+  let next = 0;
+  let empty: Block[] = [];
+  for (const block of held) {
+    const at = places.get(block.id);
+    if (at === undefined) {
+      if (block.content && isInUse(block.id)) empty.push({ ...block, content: [] });
+      continue;
+    }
+    // After the images that came in its place.
+    append(all, after.slice(next, at));
+    append(all, empty);
+    empty = [];
+    all.push(after[at]!);
+    next = at + 1;
+  }
+  append(all, after.slice(next));
+  append(all, empty);
+  return all;
+}
+
+/** Each text that stays with the new ones that are parts of it: those up to the next block that stays. */
+function partsOf(after: readonly Block[], held: ReadonlyMap<BlockId, Block>): Map<BlockId, Block[]> {
+  const parts = new Map<BlockId, Block[]>();
+  let texts: Block[] | null = null;
+  for (const block of after) {
+    if (held.has(block.id)) {
+      texts = block.content ? [block] : null;
+      if (texts) parts.set(block.id, texts);
+    } else if (block.content) texts?.push(block);
+  }
+  return parts;
 }
 
 /** The suggestion that a block is new with: its own, or that of the block around it. */

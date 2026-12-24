@@ -81,15 +81,16 @@ describe.each(ways)("an address that arrives in an answer that is %s (Ben first:
   it.each([
     ["a line with a reference image", "Before.\n\nLook at ![pic][1] in this line.\n\n", "this line"],
     ["a list item with a reference image", "Before.\n\n- Look at ![pic][1] in this line.\n- two\n\nAfter\n\n", "this line"],
-  ])("keeps the caret of someone in %s, and the line's id", (_name, markdown, text) => {
+  ])("keeps the caret of someone at the end of %s, and the block of its first words", (_name, markdown, text) => {
     const pair = written(markdown);
     const { id, content } = lineWith(pair.ben, text);
     select(pair.ben, id, contentText(content!).length);
     expect(pair.session.push(definition).ok).toBe(true);
     pair.lines(isBenFirst);
     expect(imagesIn(pair.ben.doc.blocks)).toEqual([address]);
-    const end = contentText(findBlock(pair.ben.doc, id)!.content!).length;
-    expect(pair.ben.selection).toMatchObject({ kind: "text", head: { blockId: id, offset: end } });
+    expect(contentText(findBlock(pair.ben.doc, id)!.content!)).toBe("Look at");
+    const last = lineWith(pair.ben, text);
+    expect(pair.ben.selection).toMatchObject({ kind: "text", head: { blockId: last.id, offset: contentText(last.content!).length } });
   });
 
   it("keeps the line of the person at the editor when it has nothing but an image", () => {
@@ -115,6 +116,43 @@ describe.each(ways)("an address that arrives in an answer that is %s (Ben first:
     const line = pair.lines(isBenFirst).find((one) => one.includes("BEN"));
     expect(line?.endsWith(end), line).toBe(true);
     expect(pair.lines().join("\n")).not.toContain("[1]");
+  });
+
+  // Words before, between and after the images of a line, with the image parting the text.
+  describe.each([
+    ["a paragraph", "Before.\n\nOpen the menu ![pic][1] then save ![two][1] and quit.\n\n"],
+    ["a list item", "Before.\n\n- Open the menu ![pic][1] then save ![two][1] and quit.\n- two\n\nAfter\n\n"],
+    ["a heading", "Before.\n\n## Open the menu ![pic][1] then save ![two][1] and quit.\n\n"],
+  ])("in %s that images part", (_name, markdown) => {
+    const places = [["Open", "OpenBEN the menu"], ["then", "thenBEN save"], ["and", "andBEN quit."]] as const;
+    const line = "Open the menu ![pic][1] then save ![two][1] and quit.";
+
+    it.each(places)("leaves a caret after '%s' where it is, for both", (word, expected) => {
+      const pair = written(markdown);
+      for (const editor of [pair.ana, pair.ben]) select(editor, lineWith(editor, word).id, line.indexOf(word) + word.length);
+      expect(pair.session.push(definition).ok).toBe(true);
+      pair.lines(isBenFirst);
+      expect(imagesIn(pair.ana.doc.blocks)).toEqual([address, address]);
+      expect(pair.ben.run("insertText", { text: "BEN" }).ok).toBe(true);
+      expect(pair.lines(isBenFirst)).toContain(expected);
+      expect(pair.ana.run("insertText", { text: "ANA" }).ok).toBe(true);
+      expect(pair.lines(isBenFirst).filter((one) => /(BENANA|ANABEN)/.test(one))).toHaveLength(1);
+    });
+
+    it.each(places)("keeps what someone offline typed after '%s', and a comment on it, in place", (word, expected) => {
+      const pair = written(markdown);
+      const { id } = lineWith(pair.ben, word);
+      const from = line.indexOf(word);
+      expect(pair.ben.apply({ ops: [{ type: "add_mark", blockId: id, from, to: from + word.length, mark: { type: "comment", attrs: { thread: "c1" } } }], actor: pair.ben.actor }).ok).toBe(true);
+      select(pair.ben, id, from + word.length);
+      expect(pair.ben.run("insertText", { text: "BEN" }).ok).toBe(true);
+      expect(pair.session.push(definition).ok).toBe(true);
+      const lines = pair.lines(isBenFirst);
+      expect(lines).toContain(expected);
+      expect(lines.filter((one) => one.includes("BEN"))).toHaveLength(1);
+      expect(marked(pair.ana, "comment")).toBe(word);
+      expect(imagesIn(pair.ana.doc.blocks)).toEqual([address, address]);
+    });
   });
 
   it.each(["comment", "bold"] as const)("keeps a %s someone offline put on a link's words", (kind) => {
