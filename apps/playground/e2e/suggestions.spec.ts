@@ -534,3 +534,25 @@ test("a list pasted over a line, while suggesting: the line can be kept and the 
   await expect(last.locator("del")).toHaveCount(0);
   await expect(surface.locator("li", { hasText: "pasted item" })).toHaveCount(1);
 });
+
+for (const press of ["click", "tap"] as const) {
+  test.describe(`with a ${press}`, () => {
+    test.use({ hasTouch: press === "tap" });
+
+    test("the first one on a suggestion shows its card, and so does one after the card was dismissed", async ({ page }) => {
+      const leap = page.locator('.molat-editor-surface ins[data-suggestion="s-leap"]');
+      const card = page.locator(".molat-suggestion-card-content");
+      await leap[press]();
+      await expect(page.locator(".molat-editor-surface")).toBeFocused();
+      await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+      await expect(card).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(card).toBeHidden();
+      await leap[press]();
+      await expect(card).toBeVisible();
+      // Above the card, which covers the lines below its words: how many depends on the fonts.
+      await page.locator('[data-block-id="title"]')[press]();
+      await expect(card).toBeHidden();
+    });
+  });
+}

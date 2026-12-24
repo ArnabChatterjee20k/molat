@@ -1,4 +1,4 @@
-import { createBlockId, ok, TOGGLE } from "@molat/engine";
+import { createBlockId, ok, TOGGLE, withOwnColumns } from "@molat/engine";
 import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { mayOpenMath, settlesMath } from "./math-span.ts";
@@ -90,8 +90,11 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 }
 
-/** The reader behind `createMarkdownStreamReader`; the items of a top-level list come one by one when `splitsLists`. */
-export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOptions, splitsLists: boolean): MarkdownPartsReader {
+/**
+ * The reader behind `createMarkdownStreamReader`. With `isInserted`, for a document that is being edited: the items of a
+ * top-level list come one by one, and the blocks hold nothing the schema doesn't know.
+ */
+export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOptions, isInserted: boolean): MarkdownPartsReader {
   const maxPending = options.maxPendingLength ?? DEFAULT_MAX_PENDING_LENGTH;
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_STREAM_BLOCKS;
   const issued = new Set<BlockId>();
@@ -151,7 +154,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
   const isList = (block: Block | undefined): boolean => block !== undefined && own(schema.blocks, block.type)?.list === true;
 
   const readText = ({ text, isListOpen }: ReadyText, out: Finished): MolatError | null => {
-    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
+    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] }, isInserted);
     if (!read.ok) return read.error;
     const { blocks } = read.value;
     const goesOn = isInList && isList(blocks[0]);
@@ -273,7 +276,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     const top = parser.openTop;
     // After a blank line, a list or indented code ends when a line doesn't go on with it.
     const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
-    const item = splitsLists && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
+    const item = isInserted && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
     follow(line, upcoming);
     // The line starts the list's next item, so the ones before it are finished.
     if (item && !isTooDeep && parser.openTop === top && top!.lastChild !== item) release(unit, true);
@@ -394,5 +397,5 @@ function withFreshIds(block: Block, issued: Set<BlockId>, isIdTaken: ((id: Block
   const id = createBlockId((candidate) => issued.has(candidate) || (isIdTaken?.(candidate) ?? false));
   issued.add(id);
   const { children, ...rest } = block;
-  return children ? { ...rest, id, children: children.map((child) => withFreshIds(child, issued, isIdTaken)) } : { ...rest, id };
+  return children ? { ...rest, id, children: withOwnColumns(block, children.map((child) => withFreshIds(child, issued, isIdTaken))) } : { ...rest, id };
 }
