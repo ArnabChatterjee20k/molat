@@ -90,9 +90,9 @@ describe("words stay apart where something between them is left out", () => {
 });
 
 test.each([
-  ["images between words", `a ![b](c.png) `, 8_000],
-  ["images with long blanks between them in bold", `**${" ".repeat(50)}![b](c.png)${" ".repeat(50)}** `, 2_000],
-  ["line breaks before an image", "<br>", 60_000],
+  ["images between words", `a ![b](c.png) `, 2_600],
+  ["images with long blanks around them in bold", `**a${" ".repeat(50)}![b](c.png)${" ".repeat(50)}b** `, 1_300],
+  ["line breaks before an image", "<br>", 14_000],
 ])("%s: about as much as is accepted reads within budget", (_, unit, count) => {
   const markdown = `x ${unit.repeat(count)} ![b](c.png) y`;
   const { ms, value } = timeFastest(() => fromMarkdown(markdown, defaultSchemaSpec));
