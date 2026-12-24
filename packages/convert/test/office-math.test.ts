@@ -2,7 +2,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
-import { readTex, type MathNode } from "@molat/engine/math";
+import { maxDrawnMath, readTex, type MathNode } from "@molat/engine/math";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { equationTex } from "../src/docx/equation-tex.ts";
@@ -107,6 +107,15 @@ describe("a formula as an Office equation", () => {
     expect(same).toBeGreaterThan(propertyRuns() / 3);
   });
 
+  it("stops when a document has had its share, which leaves the rest as code", () => {
+    const writer = new OfficeMath();
+    const long = "x_1".repeat(3_000);
+    const written = Array.from({ length: 200 }, () => writer.xml(long, false, () => ""));
+    expect(written[0]).not.toBeNull();
+    expect(written.at(-1)).toBeNull();
+    expect(written.join("").length).toBeLessThanOrEqual(maxDrawnMath);
+  });
+
   it.each<[string, string]>([
     ["sums in a row", "\\sum ".repeat(1_900)],
     ["functions in a row", "\\sin ".repeat(1_900) + "x"],
@@ -167,6 +176,12 @@ describe("a presentation with formulas", () => {
     expect(shapes[1]![1]).toContain("<a14:m><m:oMathPara");
     expect(shapes[1]![2]).toContain(`<a:t>${tex`\frac{a}{b}`}</a:t>`);
     expect(() => parseXml(slide)).not.toThrow();
+  });
+
+  it("names a link beside a formula once, for both forms", async () => {
+    const parts = unzipText(await exportPptx(doc(h(1, text("Title")), p({ text: "see", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }, inline("x^2")))));
+    expect(parts["ppt/slides/_rels/slide1.xml.rels"]!.match(/example\.com/g)).toHaveLength(1);
+    expect(parts["ppt/slides/slide1.xml"]!.match(/hlinkClick/g)).toHaveLength(2);
   });
 
   it("writes a slide without formulas once, and notes with TeX", async () => {
