@@ -165,10 +165,9 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   });
   const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
   // Notes hold no pictures, so a caption there is text.
-  // Tells which equation blocks can be written, before the slides are laid out.
-  const equations = await officeMathFor(written.blocks);
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget, equations), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null, null) }));
-  const ctx: PackageContext = { chartFiles, math: await officeMathFor(written.blocks), images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
+  const math = await officeMathFor(written.blocks, maxEquationXml);
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget, math), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null, null) }));
+  const ctx: PackageContext = { chartFiles, math, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
     ctx,
@@ -283,7 +282,7 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         line(block.content ?? [], { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "math_block":
-        if (equations?.xml(texOf(block.attrs), true, () => "")) line([{ type: "math", attrs: { tex: texOf(block.attrs) } }], { isEquation: true });
+        if (equations?.reserve(texOf(block.attrs))) line([{ type: "math", attrs: { tex: texOf(block.attrs) } }], { isEquation: true });
         // TeX that can't be an equation is code, over as many lines and slides as it takes.
         else line(mathBlockAsCode(block).content!, { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
@@ -401,6 +400,9 @@ function formulaWidths(tex: string): number[] {
   if (/\\(?:[dt]?frac|[dt]?binom|sum|prod|int)(?![A-Za-z])/.test(tex)) widths.push(0);
   return widths;
 }
+
+/** Characters of equations in one file, on top of the TeX each is written as too: about 1,000 long ones. Past this they are code. */
+const maxEquationXml = 4_000_000;
 
 /** TeX past this doesn't count for the room a formula takes; no slide has room for more. */
 const maxMeasuredTex = 10_000;

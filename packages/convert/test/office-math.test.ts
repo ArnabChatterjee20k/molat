@@ -7,7 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { equationTex } from "../src/docx/equation-tex.ts";
 import { exportDocx, exportPptx, importDocx, importDocxWithReview } from "../src/index.ts";
-import { OfficeMath } from "../src/office-math.ts";
+import { maxWrittenTex, OfficeMath } from "../src/office-math.ts";
 import { parseXml } from "../src/xml.ts";
 import { doc, h, li, p, quote, text, ul, unzipText, withoutIds } from "./kit.ts";
 
@@ -154,6 +154,17 @@ describe("a formula as an Office equation", () => {
     expect(written[0]).not.toBeNull();
     expect(written.at(-1)).toBeNull();
     expect(written.join("").length).toBeLessThanOrEqual(maxDrawnMath);
+    // What was promised is written, also when nothing else fits any more.
+    const small = new OfficeMath(1_000);
+    expect(small.reserve("x")).toBe(true);
+    while (small.xml("y", false, () => "")) continue;
+    expect(small.xml("x", true, () => "")).not.toBeNull();
+    expect(small.xml("x", true, () => "")).toBeNull();
+    // Different formulas count by their TeX, the same one only once.
+    const other = new OfficeMath();
+    const each = Array.from({ length: 60 }, (_, i) => other.xml(`${"a+".repeat(2_500)}${i}`, false, () => ""));
+    expect(each.findIndex((xml) => xml === null)).toBe(Math.floor(maxWrittenTex / 5_002));
+    expect(other.xml(`${"a+".repeat(2_500)}0`, false, () => "")).toBe(each[0]);
   });
 
   it.each<[string, string]>([
@@ -253,5 +264,23 @@ it("writes many formulas in bounded time", async () => {
   for (const write of [exportDocx, exportPptx]) {
     const { ms } = await timeFastestAsync(() => write(file));
     expect(ms).toBeLessThan(timeBudgetMs());
+  }
+});
+
+it.each<[string, string]>([
+  ["letters and signs", "a+".repeat(4_900)],
+  ["indexes", "x_1^2".repeat(1_900)],
+  ["fractions", tex`\frac{a}{b}`.repeat(800)],
+  ["sums", "\\sum ".repeat(1_900)],
+])("writes many of the largest formulas in bounded time, the last ones as code: %s", async (_name, long) => {
+  const last = `${long}99`;
+  const file = doc(...Array.from({ length: 100 }, (_, i) => ({ ...block(`${long}${i}`), id: `m${i}` })));
+  for (const [write, isPart] of [[exportDocx, /^word\/document/], [exportPptx, /^ppt\/slides\/slide/]] as const) {
+    const { ms, value } = await timeFastestAsync(() => write(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    const xml = Object.entries(unzipText(value)).filter(([name]) => isPart.test(name)).map(([, part]) => part).join("");
+    expect(xml).toContain("<m:oMathPara");
+    // Slides break a long line, so only its end is looked for.
+    expect(xml).toContain(`${last.slice(-12)}</`);
   }
 });

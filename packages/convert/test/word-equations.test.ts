@@ -5,9 +5,9 @@ import { describe, expect, it } from "vitest";
 import { createEditor } from "@molat/engine";
 import { mathMarkup, readTex } from "@molat/engine/math";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { equationPieces } from "../src/docx/equation.ts";
-import { equationTex } from "../src/docx/equation-tex.ts";
+import { equationTex, maxEquationText } from "../src/docx/equation-tex.ts";
 import { importDocx, importDocxWithReview } from "../src/index.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
 import { buildDocx, withoutIds, wordNamespaces } from "./kit.ts";
@@ -71,6 +71,7 @@ describe("a Word equation as TeX", () => {
     ["a field", t("a=") + `<w:fldSimple w:instr="SEQ"><w:r><w:t>7</w:t></w:r></w:fldSimple>`, "a=7"],
     ["a field in parts", t("a=") + `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>SEQ x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`, "a=7"],
     ["a line break, a hyphen and a symbol", `<m:r><m:t>a</m:t><w:br/><m:t>=b</m:t><w:noBreakHyphen/><w:sym w:font="Cambria Math" w:char="03B1"/></m:r>`, "a=b-\\alpha"],
+    ["letters of more than one shape side by side", t("ℝab\u0338c") + t("ℝab", upright), "\\mathbb{R}a\\not bc\\mathbb{R}\\mathrm{ab}"],
     ["marks that aren't seen", t("a\u2062b\u2061c"), "abc"],
   ])("reads %s", (_name, equation, tex) => {
     expect(texOfEquation(equation)).toBe(tex);
@@ -155,6 +156,24 @@ describe("a Word equation as TeX", () => {
     const { ms } = timeFastest(() => equationTex(root));
     expect(ms).toBeLessThan(timeBudgetMs());
   });
+});
+
+it.each<[string, (i: number) => string, RegExp]>([
+  ["letters and signs", (i) => t("a+".repeat(4_500) + i), /(?:a\+)+/g],
+  ["short runs", (i) => t("b").repeat(500) + t(` ${i}`), /b+/g],
+])("reads a file of many large equations in bounded time, the last ones as text with nothing lost: %s", async (_name, inner, repeated) => {
+  const [count, each] = _name === "short runs" ? [60, 500] : [400, 9_000];
+  const file = buildDocx({ body: Array.from({ length: count }, (_, i) => `<w:p><m:oMath>${inner(i)}</m:oMath></w:p>`).join("") });
+  const { ms, value } = await timeFastestAsync(() => importDocx(file));
+  expect(ms).toBeLessThan(timeBudgetMs());
+  const read = value.blocks.filter(({ content }) => content?.length).map(({ content }) => content!.map((inline) => ("text" in inline ? inline.text : String(inline.attrs?.tex))).join(""));
+  expect(read).toHaveLength(count);
+  read.forEach((shown, i) => {
+    expect(shown.match(repeated)!.join("")).toHaveLength(each);
+    expect(shown.endsWith(String(i))).toBe(true);
+  });
+  const asMath = value.blocks.filter(({ content }) => content?.some((inline) => !("text" in inline) && inline.type === "math")).length;
+  expect(asMath).toBe(Math.min(count, Math.floor(maxEquationText / inner(0).replace(/<[^>]*>/g, "").length)));
 });
 
 /** The equation parsed; built by hand where it nests deeper than the parser takes. */

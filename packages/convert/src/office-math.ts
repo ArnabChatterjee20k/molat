@@ -27,22 +27,75 @@ const maxBracketParts = 64;
 /** Cells in all tables of a formula: one long row makes every row as long. */
 const maxTableCells = 20_000;
 
-/** Writes the formulas of one document, up to maxDrawnMath characters in all. */
+/** Characters of TeX written as equations in one document: some 5,000 formulas of 50. Past this they stay code, which costs next to nothing. */
+export const maxWrittenTex = 250_000;
+/** Stand for the properties of a slanted run and of an upright one. No TeX has them: XML can't hold them. */
+const [slantedRun, uprightRun] = ["\u0001", "\u0002"];
+
+/** About how long the properties of a run are. */
+const runLength = 120;
+
+/** A formula as XML, without the properties of its runs, and about how long it is with them. */
+interface Written {
+  readonly xml: string;
+  readonly length: number;
+}
+
+/** Writes the formulas of one document: up to maxWrittenTex characters of TeX, and about `maxXml` of XML. */
 export class OfficeMath {
-  #left = maxDrawnMath;
+  #left: number;
+  #texLeft = maxWrittenTex;
+  readonly #written = new Map<string, Written | null>();
+  /** How many equations of each TeX were promised by `reserve` and not written yet. */
+  readonly #reserved = new Map<string, number>();
+
+  constructor(maxXml = maxDrawnMath) {
+    this.#left = maxXml;
+  }
+
+  /** Whether `tex` can be written as an equation of its own. If so, there is room for it when `xml` asks for it. */
+  reserve(tex: string): boolean {
+    if (!this.#take(tex, true)) return false;
+    this.#reserved.set(tex, (this.#reserved.get(tex) ?? 0) + 1);
+    return true;
+  }
 
   /** `tex` as an `m:oMath` (`isBlock`: in an `m:oMathPara`), or null when it can't be drawn, Office has no room for it or the document has had its share. */
   xml(tex: string, isBlock: boolean, runProperties: RunProperties): string | null {
+    const reserved = isBlock ? (this.#reserved.get(tex) ?? 0) : 0;
+    if (reserved > 0) this.#reserved.set(tex, reserved - 1);
+    const written = reserved > 0 ? this.#bare(tex, true) : this.#take(tex, isBlock);
+    return written && written.xml.replaceAll(slantedRun, runProperties(true)).replaceAll(uprightRun, runProperties(false));
+  }
+
+  /** The formula, when there is room for it, which it then takes. */
+  #take(tex: string, isBlock: boolean): Written | null {
     if (this.#left <= 0) return null;
+    const written = this.#bare(tex, isBlock);
+    if (written) this.#left -= written.length;
+    return this.#left < 0 ? null : written;
+  }
+
+  #bare(tex: string, isBlock: boolean): Written | null {
+    const key = `${isBlock ? "block" : "line"} ${tex}`;
+    let written = this.#written.get(key);
+    if (written === undefined) {
+      this.#texLeft -= tex.length;
+      written = this.#texLeft < 0 ? null : this.#write(tex, isBlock);
+      this.#written.set(key, written);
+    }
+    return written;
+  }
+
+  #write(tex: string, isBlock: boolean): Written | null {
     const reading = readTex(tex);
     if (!reading.ok) return null;
-    const writer = new Writer(isBlock, runProperties);
+    const writer = new Writer(isBlock);
     const math = el("m:oMath", undefined, writer.row([reading.math]));
     if (!writer.fits) return null;
     // Nothing to see, such as {}: its TeX says more.
     if (math === "<m:oMath/>") return null;
-    this.#left -= math.length;
-    return this.#left < 0 ? null : isBlock ? el("m:oMathPara", undefined, math) : math;
+    return { xml: isBlock ? el("m:oMathPara", undefined, math) : math, length: math.length + writer.runCount * runLength };
   }
 }
 
@@ -55,16 +108,15 @@ interface Leaf {
 /** Recurses as deep as a formula nests, which `readTex` caps. */
 class Writer {
   readonly #isBlock: boolean;
-  readonly #runProperties: RunProperties;
   #cells = 0;
   /** False once a structure has more parts than Office math has room for. */
   fits = true;
+  runCount = 0;
   /** How many sums and functions hold what is being written. */
   #held = 0;
 
-  constructor(isBlock: boolean, runProperties: RunProperties) {
+  constructor(isBlock: boolean) {
     this.#isBlock = isBlock;
-    this.#runProperties = runProperties;
   }
 
   /** What a part of a structure holds. */
@@ -121,7 +173,8 @@ class Writer {
 
   #run({ text, style }: Leaf): string {
     if (text === "") return "";
-    return el("m:r", undefined, properties("r", style) + this.#runProperties(style === "") + `<m:t xml:space="preserve">${escapeText(text)}</m:t>`);
+    this.runCount++;
+    return el("m:r", undefined, properties("r", style) + (style === "" ? slantedRun : uprightRun) + `<m:t xml:space="preserve">${escapeText(text)}</m:t>`);
   }
 
   #of(name: string, node: MathNode | undefined): string {
