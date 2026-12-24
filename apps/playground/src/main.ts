@@ -167,7 +167,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
 const ydocA = new Y.Doc();
 const ydocB = new Y.Doc();
 seed(ydocA, welcome);
-const connection = new CopyConnection(ydocA, ydocB);
+const connection = new CopyConnection(ydocA, ydocB, { isAfterPaint: true });
 
 const ana: Actor = { kind: "user", id: "ana" };
 const ben: Actor = { kind: "user", id: "ben" };
