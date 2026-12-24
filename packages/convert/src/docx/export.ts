@@ -11,7 +11,7 @@ import { calloutColors, calloutLabelType, withCalloutLabels } from "../callouts.
 import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
-import { columnTwips, headingLevel, pictureExtent, pictureSize } from "../writing.ts";
+import { columnTwips, headingLevel, pictureExtent, pictureName, pictureSize } from "../writing.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -49,9 +49,9 @@ export interface DocxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
    * When it returns null, the image is written as a linked picture that points at `src` if `src` is an http(s) URL;
-   * any other source it cannot embed is left out. `data:` sources skip `isSafeImageUrl` and are only ever embedded;
-   * any other source that fails `isSafeImageUrl` (as written or with character references decoded) or names a
-   * network path is never loaded or linked. Images whose format Word cannot hold are left out too.
+   * any other source it cannot embed is written as its alt text, and so is an image whose format Word cannot
+   * hold. `data:` sources skip `isSafeImageUrl` and are only ever embedded; any other source that fails
+   * `isSafeImageUrl` (as written or with character references decoded) or names a network path is never loaded or linked.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /**
@@ -469,7 +469,7 @@ function storiesOf(blocks: readonly Block[], ctx: ExportContext): (Block | null)
           read(children, story);
         }
       } else if (block.type === "image") {
-        if (ctx.images.has(String(block.attrs?.src))) story.push(block);
+        if (ctx.images.has(String(block.attrs?.src)) || pictureName(block)) story.push(block);
       } else if (block.type === "blockquote" && !block.children?.length) story.push(block);
       else if (block.children) read(block.children, story);
       else if (block.content || block.type === "horizontal_rule") story.push(block);
@@ -516,8 +516,8 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   switch (block.type) {
     case "paragraph": {
       const picture = ctx.captions.get(block);
-      // Under a picture that isn't written it is text like any other, not the caption of what stands before it.
-      if (picture && ctx.images.has(String(picture.attrs?.src))) return paragraphXml(block.content ?? [], { style: styleIds.caption, place, keepsNext: false, align: imageAlign(picture.attrs) }, ctx, block);
+      // With neither the picture nor its alt text above it, it is text like any other, not the caption of what stands before it.
+      if (picture && (ctx.images.has(String(picture.attrs?.src)) || pictureName(picture))) return paragraphXml(block.content ?? [], { style: styleIds.caption, place, keepsNext: false, align: imageAlign(picture.attrs) }, ctx, block);
       return paragraphXml(block.content ?? [], { style: textStyle(place), place }, ctx, block);
     }
     case calloutLabelType:
@@ -1027,7 +1027,10 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   const attrs = block.attrs ?? {};
   const src = typeof attrs.src === "string" ? attrs.src : "";
   const part = src ? ctx.images.get(src) : undefined;
-  if (!part) return "";
+  if (!part) {
+    const name = pictureName(block);
+    return name && paragraphXml([{ text: name }], { style: textStyle(place), place, align: imageAlign(attrs) }, ctx, block);
+  }
   const { width, height } = pictureSize(block, ctx.imagePixelSizes.get(src) ?? null);
   const { cx, cy } = pictureExtent(width, height);
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;

@@ -130,7 +130,7 @@ function isOthersInsertion(mark: Mark, actor: Actor): boolean {
 }
 
 /** Whether someone else suggested any of a block's text. */
-function holdsOthersInsertion(block: Block, actor: Actor): boolean {
+export function holdsOthersInsertion(block: Block, actor: Actor): boolean {
   return block.content?.some((inline) => inline.marks?.some((mark) => isOthersInsertion(mark, actor))) ?? false;
 }
 
@@ -1059,10 +1059,10 @@ function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, blo
 }
 
 /** Moves the text after the caret, and what follows it in its item, into the new, empty item right after it (or after what was pasted there). */
-export function moveLineEnd(d: Draft, ids: readonly BlockId[], itemId: BlockId): void {
+export function moveLineEnd(d: Draft, ids: readonly BlockId[], itemId: BlockId, at = 0): void {
   if (d.suggest) d.suggest.isMovingLineEnd = true;
   try {
-    ids.forEach((id, index) => step(d, { type: "move_block", blockId: id, parentId: itemId, index }));
+    ids.forEach((id, index) => step(d, { type: "move_block", blockId: id, parentId: itemId, index: at + index }));
   } finally {
     if (d.suggest) delete d.suggest.isMovingLineEnd;
   }

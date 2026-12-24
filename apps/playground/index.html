@@ -61,8 +61,15 @@
         </div>
         <div class="pane-actions">
           <button type="button" id="stream-sample" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
-          <button type="button" id="download-epub" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download EPUB</button>
-          <button type="button" id="download-odt" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download ODT</button>
+          <ui-menu id="download-menu">
+            <ui-menu-trigger><button type="button" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download</button></ui-menu-trigger>
+            <ui-menu-content class="molat-menu" aria-label="Download" side="bottom" align="start" side-offset="4" collision-padding="8">
+              <ui-menu-item value="docx">Word (.docx)</ui-menu-item>
+              <ui-menu-item value="pdf">PDF</ui-menu-item>
+              <ui-menu-item value="odt">OpenDocument (.odt)</ui-menu-item>
+              <ui-menu-item value="epub">E-book (.epub)</ui-menu-item>
+            </ui-menu-content>
+          </ui-menu>
           <button type="button" id="open-odt" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Open ODT</button>
           <input type="file" id="odt-file" accept=".odt,application/vnd.oasis.opendocument.text" aria-label="ODT file to open" hidden />
           <label class="read-only-toggle"><input type="checkbox" id="read-only-toggle" /> Read-only</label>

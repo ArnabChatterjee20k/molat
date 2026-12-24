@@ -23,6 +23,6 @@ window.molatPresent = { editor, element };
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
 // A page for each slide.
-offerFile("download-pdf", "deck.pdf", "application/pdf", async () => (await import("@molat/pdf")).exportSlidesPdf(editor.doc, { notesType: "notes" }));
+offerFile("download-pdf", "deck.pdf", async () => new Blob([(await (await import("@molat/pdf")).exportSlidesPdf(editor.doc, { notesType: "notes" })) as BlobPart], { type: "application/pdf" }));
 // The speaker notes go on each slide's notes page.
-offerFile("download-pptx", "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", async () => (await import("@molat/convert")).exportPptx(editor.doc, { notesType: "notes" }));
+offerFile("download-pptx", "deck.pptx", async () => new Blob([(await (await import("@molat/convert")).exportPptx(editor.doc, { notesType: "notes" })) as BlobPart], { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }));

@@ -116,6 +116,7 @@ await documents.startBranch("main"); // made from main the first time, left as i
 const { number, url, isNew } = await documents.openPullRequest("main", { title: "Rewrite the setup guide" });
 ```
 
+- `startBranch("main", { documentId, version })` starts the branch where `main` last had the document at that version. Text someone wrote on that version then goes in, also when others changed the same words on `main` meanwhile; the pull request shows that conflict.
 - Asking again while the pull request is open returns the same one, so one button can both open it and show it.
 - With nothing changed on the branch the call is `invalid`. Save in the editor first, as only saves that were already started are waited for, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
 - The token also needs **Pull requests: Read and write**. Without it `openPullRequest` is `forbidden`, and everything else works.
@@ -129,6 +130,7 @@ Every failure is a `BackendError`:
 |---|---|---|
 | 401 | `unauthorized` | Get a new token. |
 | 403 | `forbidden` | The token can't write to this repository. |
+| 409 that names a rule of the branch | `forbidden` | The branch is protected. Save to a branch of your own. |
 | 429, or 403 with a rate limit | `rate-limited` | Wait `retryAfterMs` (from `retry-after` or `x-ratelimit-reset`, at most an hour; 60 s with no hint). |
 | 404 | `not-found`, or `null` from `load` | The repository, branch or file isn't there, or the token can't see it. |
 | 409, or 422 for an existing file | `conflict` | The file changed since it was loaded (or merging found blocks changed on both sides). |
@@ -168,8 +170,33 @@ panel.addEventListener("molat-history-restore", async (event) => {
 
 With `connectBackend`, restore on top of the version the page shows, after a last save: `historyOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does that.
 
+## The branch bar
+
+`<molat-branch-bar>` (in `@molat/elements`) shows which branch the document is on and offers the next step: **Start a branch** on the branch others read, **Propose changes** on any other. That one saves, asks for a title, opens the pull request and shows its link. Give it a `branch`:
+
+```ts
+import { createGitHubStore } from "@molat/backend-git/github";
+import "@molat/elements";
+
+const documents = createGitHubStore({ owner: "acme", repo: "handbook", branch: "ann/setup-guide", token, actor });
+const bar = document.querySelector("molat-branch-bar")!;
+bar.branch = {
+  name: "ann/setup-guide",      // the store's branch: the one the document is saved to
+  into: "main",                 // the branch others read
+  async propose(title) {
+    await opened.save();        // and check that it succeeded
+    return documents.openPullRequest("main", { title });
+  },
+};
+```
+
+- `start(name)` moves the document to another branch. A store is on one branch, so this makes a second store, calls its `startBranch` with the version the person opened, saves there what isn't saved yet, and opens the document again. Hold the automatic save meanwhile, or the text also lands on the first branch. `branchOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does all of it, for `propose` too.
+- Leave `start` and `propose` out for someone who may only read: the bar then shows the branch's name.
+- Reject with a `BackendError`: the bar says what is wrong in plain words and keeps what was typed.
+- To try it without GitHub: `npm run dev -w @molat/playground`, then `/backends.html?backend=branches`.
+
 ## Not here yet
 
-Ready-made buttons for branches and pull requests ([#1000](https://github.com/ArnabChatterjee20k/molat/issues/1000)), and a store for a folder the browser opens itself ([#999](https://github.com/ArnabChatterjee20k/molat/issues/999)).
+A store for a folder the browser opens itself ([#999](https://github.com/ArnabChatterjee20k/molat/issues/999)).
 
 The package's [README](../packages/backend-git/README.md) has every detail: limits, what happens with several processes, and the full error rules.

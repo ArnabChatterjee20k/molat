@@ -138,3 +138,34 @@ export function shapedLetter(letter: string, shape: LetterShape): string {
   const lower = greekSmall.indexOf(letter);
   return lower === -1 ? letter : String.fromCodePoint(greek[1] + lower);
 }
+
+// --- From what is drawn back to its command ---
+
+let commands: ReadonlyMap<string, string> | undefined;
+
+/** The command that draws a symbol, such as `\alpha` for α; undefined for a character TeX takes as it is, or that has none. */
+export function commandOf(symbol: string): string | undefined {
+  if (!commands) {
+    const found = new Map([["{", "\\{"], ["}", "\\}"], ["‖", "\\|"], ["·", "\\cdot"], ["~", "\\sim"], ["−", "-"], ["∗", "*"], ["′", "'"], ["″", "''"], ["‴", "'''"]]);
+    for (const symbols of [identifiers, operators, largeOperators, integrals, delimiters]) for (const [name, drawn] of symbols) if (!found.has(drawn) && !/^[<>()[\]|]$/.test(drawn)) found.set(drawn, `\\${name}`);
+    commands = found;
+  }
+  return commands.get(symbol);
+}
+
+let plainLetters: ReadonlyMap<string, readonly [letter: string, shape: LetterShape]> | undefined;
+
+/** The letter or digit a character such as ℝ or 𝐱 is a shape of, and which; undefined for one without a shape. */
+export function plainLetterOf(character: string): readonly [letter: string, shape: LetterShape] | undefined {
+  if (!plainLetters) {
+    const found = new Map<string, readonly [string, LetterShape]>();
+    for (const shape of Object.keys(shapeStarts) as LetterShape[]) {
+      for (const letter of `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789${greekCapitals}${greekSmall}`) {
+        const shaped = shapedLetter(letter, shape);
+        if (shaped !== letter && !found.has(shaped)) found.set(shaped, [letter, shape]);
+      }
+    }
+    plainLetters = found;
+  }
+  return plainLetters.get(character);
+}
