@@ -229,7 +229,8 @@ test.describe("loading what reads TeX", () => {
     const asked: string[] = [];
     let release = (): void => {};
     const released = new Promise<void>((resolve) => (release = resolve));
-    await page.route(/\/_app\/math-[^/]*\.js$/, async (route) => {
+    // math-drawing-<hash>.js in a build, math-drawing.ts on a dev server.
+    await page.route(/\/math-drawing[^/]*\.[jt]s(?:\?|$)/, async (route) => {
       asked.push(route.request().url());
       await released;
       await route.continue();

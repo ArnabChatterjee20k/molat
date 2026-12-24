@@ -173,3 +173,29 @@ export function tableGrid(table: Block): Result<TableGrid> {
     placeOfCell: (id) => byId.get(id),
   });
 }
+
+/**
+ * The children of a copy of `source` whose blocks have new ids: `children` as given, except that in a table each
+ * cell's `column` names the copy of the column it named. Whatever gives a block's children new ids passes them through
+ * here, or the table's cells belong to no column of it. `children` are the copies of `source.children`, in the same order.
+ * A cell naming a column the table doesn't have loses the attr, so it takes the next free slot.
+ */
+export function withOwnColumns(source: Block, children: readonly Block[]): readonly Block[] {
+  if (source.type !== "table") return children;
+  const columnIds = new Map<string, BlockId>();
+  (source.children ?? []).forEach((child, i) => {
+    // The first of two columns with one id is the one a table's grid uses.
+    if (child.type === "table_column" && !columnIds.has(child.id)) columnIds.set(child.id, children[i]!.id);
+  });
+  if (columnIds.size === 0) return children;
+  const retarget = (cell: Block): Block => {
+    const old = cell.attrs?.column;
+    if (old === undefined) return cell;
+    const next = typeof old === "string" ? columnIds.get(old) : undefined;
+    // The attrs keep their order, so the cell is written as the one it was copied from.
+    if (next !== undefined) return { ...cell, attrs: { ...cell.attrs, column: next } };
+    const { column: _dropped, ...rest } = cell.attrs!;
+    return { ...cell, attrs: rest };
+  };
+  return children.map((child) => (child.type === "table_row" && child.children ? { ...child, children: child.children.map(retarget) } : child));
+}

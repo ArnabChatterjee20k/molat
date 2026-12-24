@@ -1,4 +1,4 @@
-import { createEditor, defaultSchema, findBlockSuggestions } from "@molat/engine";
+import { createEditor, defaultSchema, findBlockSuggestions, tableGrid } from "@molat/engine";
 import type { Actor, Doc, Editor, Selection } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { describe, expect, test } from "vitest";
@@ -48,6 +48,16 @@ describe("turning blocks into a list or a table", () => {
     editor.run("undo");
     expect(editor.run("acceptSuggestion", { suggestion }).ok).toBe(true);
     expect(toMarkdown(editor.doc)).toBe(accepted);
+  });
+
+  test("header cells of an answer stay in their column", () => {
+    const editor = createEditor({ doc: docOf(three), actor: you, selection: between("a", 0, "b", 3) });
+    const target = blocksToConvert(editor.doc, editor.selection, "table");
+    const answer = readConvertedBlock("<table><tr><th>First</th><td>saved</td></tr><tr><td>Then</td><th>merged</th></tr></table>", "table", defaultSchema.spec);
+    if (!target.ok || !answer.ok) throw new Error("expected a table");
+    expect(suggestConversion(editor, target.value, answer.value, agent).ok).toBe(true);
+    const grid = tableGrid(editor.doc.blocks.find((block) => block.type === "table")!);
+    expect(grid.ok && grid.value.problems).toEqual([]);
   });
 
   test("a list becomes a table from a caret in one item, and a selection that ends at the start of the next block leaves that block out", () => {
