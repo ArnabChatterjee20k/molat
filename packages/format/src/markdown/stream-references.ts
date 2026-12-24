@@ -14,6 +14,8 @@ const MAX_KNOWN_LENGTH = 256 * 1024;
 const MAX_KEPT_LENGTH = 512 * 1024;
 /** The most characters of labels remembered from text that isn't kept. Past it, every later definition is shown. */
 const MAX_WANTED_LENGTH = 64 * 1024;
+/** The most characters of addresses given to links and images, as one long address can be used many times. Past it they stay text, and the address is shown once. */
+const MAX_GIVEN_LENGTH = 4 * 1024 * 1024;
 /** What a map entry costs, as characters. */
 const ENTRY_LENGTH = 16;
 /** Before the end of the stream, text is read again up to this many times the length of the text received. */
@@ -43,6 +45,10 @@ export interface PartReading {
   found: ReadonlyMap<string, Definition>;
   /** The blocks read that are from the same line of text as the block before them. */
   readonly continued: Set<BlockId>;
+  /** How many characters of addresses its links and images got. */
+  givenLength: number;
+  /** Definitions that some link or image didn't get, as too much was given out. */
+  readonly withheld: Set<Definition>;
 }
 
 interface KeptText {
@@ -53,6 +59,8 @@ interface KeptText {
   /** Those of them that are from the same line of text as the block before them. */
   readonly continued: Set<BlockId>;
   missing: ReadonlySet<string>;
+  /** How many characters of addresses it got when it was last read. */
+  givenLength: number;
 }
 
 export interface StreamReferencesOptions {
@@ -78,24 +86,39 @@ export class StreamReferences {
   readonly #wanted = new Set<string>();
   #wantedLength = 0;
   #unplaced: Definition[] = [];
+  #givenLength = 0;
+  /** Definitions shown because some link or image didn't get them. */
+  readonly #withheld = new Set<Definition>();
 
   constructor(options: StreamReferencesOptions) {
     this.#options = options;
   }
 
-  startReading(): PartReading {
+  /** Starts to read a part, which got `givenBefore` characters of addresses when it was read before. */
+  startReading(givenBefore = 0): PartReading {
     const known = this.#known;
+    const most = MAX_GIVEN_LENGTH - this.#givenLength + givenBefore;
     const reading: PartReading = {
       missing: new Set(),
       found: new Map(),
       continued: new Set(),
+      givenLength: 0,
+      withheld: new Set(),
       definitionsOf: (own) => {
         reading.found = own;
         return {
           size: 1,
           get: (label) => {
             const definition = known.get(label) ?? own.get(label);
-            if (!definition) reading.missing.add(label);
+            if (!definition) {
+              reading.missing.add(label);
+              return undefined;
+            }
+            if (reading.givenLength + definition.url.length > most) {
+              reading.withheld.add(definition);
+              return undefined;
+            }
+            reading.givenLength += definition.url.length;
             return definition;
           },
         };
@@ -105,14 +128,16 @@ export class StreamReferences {
   }
 
   /** Notes a part that was read, and the blocks it gave: `items` and `blocks`, which are those `read` with ids of their own. */
-  note(text: string, items: readonly Block[], blocks: readonly Block[], read: readonly Block[], { found, missing, continued }: PartReading): void {
+  note(text: string, items: readonly Block[], blocks: readonly Block[], read: readonly Block[], reading: PartReading): void {
+    const { found, missing, continued } = reading;
+    this.#countGiven(reading, 0);
     this.#allowance += text.length * REREADS_PER_CHARACTER;
     for (const definition of found.values()) this.#define(definition);
     if (missing.size === 0) return;
     if (this.#options.canRevise && this.#keptLength + text.length <= MAX_KEPT_LENGTH) {
       this.#keptLength += text.length;
       // A list may get more items, which its own text doesn't have.
-      const kept: KeptText = { text, items, blocks: blocks.map((block) => (block.children ? { ...block, children: [...block.children] } : block)), continued: idsAt(continued, read, [...items, ...blocks]), missing: new Set() };
+      const kept: KeptText = { text, items, blocks: blocks.map((block) => (block.children ? { ...block, children: [...block.children] } : block)), continued: idsAt(continued, read, [...items, ...blocks]), missing: new Set(), givenLength: reading.givenLength };
       this.#waitFor(kept, missing);
       return;
     }
@@ -121,6 +146,15 @@ export class StreamReferences {
       if (this.#wanted.has(label)) continue;
       this.#wanted.add(label);
       this.#wantedLength += label.length + ENTRY_LENGTH;
+    }
+  }
+
+  #countGiven({ givenLength, withheld }: PartReading, before: number): void {
+    this.#givenLength += givenLength - before;
+    for (const definition of withheld) {
+      if (this.#withheld.has(definition)) continue;
+      this.#withheld.add(definition);
+      this.#unplaced.push(definition);
     }
   }
 
@@ -172,12 +206,14 @@ export class StreamReferences {
 
   /** The edits that give the blocks of the kept text their links, or null when it can't be read that way. */
   #readAgain(kept: KeptText): BlockEdit[] | null {
-    const reading = this.startReading();
+    const reading = this.startReading(kept.givenLength);
     const read = this.#options.read(kept.text, reading);
     const missing = read.ok ? reading.missing : new Set<string>();
     this.#waitFor(kept, missing);
     if (missing.size === 0) this.#keptLength -= kept.text.length;
     if (!read.ok) return null;
+    this.#countGiven(reading, kept.givenLength);
+    kept.givenLength = reading.givenLength;
     const { blocks } = read.value;
     const isFurther = kept.items.length > 0;
     const items = isFurther ? (blocks[0]?.children ?? []) : [];

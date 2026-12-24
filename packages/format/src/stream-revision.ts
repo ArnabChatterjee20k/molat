@@ -3,7 +3,7 @@ import { findBlock, findPlace, INSERTION_MARK, isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Operation, TextRun } from "@molat/engine";
 import { type BlockEdit, isSameBlock } from "./markdown/stream-references.ts";
 import { append } from "./append.ts";
-import { shorteningOps } from "./shortening.ts";
+import { lengthOf, shorteningOps } from "./shortening.ts";
 import { isSameValue } from "./same-value.ts";
 
 /** Neighbours that others take the place of, from `index` on. Those with the same id stay. */
@@ -35,7 +35,8 @@ export function planEdit(doc: Doc, edit: BlockEdit, isInUse: (id: BlockId) => bo
   }
   const { before, parentId } = edit;
   const place = before[0] ? findPlace(doc, before[0].id) : undefined;
-  if (!place) return { state: "gone" };
+  // An image that an earlier edit was to put in may be missing, while the text beside it is still there.
+  if (!place) return { state: before.some(({ id, content }) => content && findBlock(doc, id)) ? "changed" : "gone" };
   const siblings = place.parentId === null ? doc.blocks : (findBlock(doc, place.parentId)?.children ?? []);
   const held = siblings.slice(place.index, place.index + before.length);
   if (place.parentId !== parentId || held.length !== before.length || !held.every((block, i) => block.id === before[i]!.id && isSameBlock(block, before[i]!))) return { state: "changed" };
@@ -131,8 +132,6 @@ function run(inline: Inline, from: number, to?: number): Inline[] {
   const text = isTextRun(inline) ? inline.text.slice(from, to) : "";
   return text === "" ? [] : [{ ...inline, text } as TextRun];
 }
-
-const lengthOf = (inline: Inline): number => (isTextRun(inline) ? inline.text.length : 1);
 
 const isLowSurrogate = (text: string, at: number): boolean => (text.charCodeAt(at) & 0xfc00) === 0xdc00;
 

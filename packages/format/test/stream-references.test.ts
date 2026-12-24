@@ -63,6 +63,8 @@ const cases: [string, string][] = [
   ["an image on its own", "Before.\n\n![A chart][c]\n\nAfter.\n\n[c]: https://example.com/c.png \"Sales\"\n\nLast.\n"],
   ["an image at the end, then more text", "Before.\n\n![A chart][c]\n\n[c]: https://example.com/c.png\n\nLast.\n"],
   ["an image in the middle of text", "One ![A chart][c] two.\n\n- a\n\n  ![A chart][c]\n- b\n\nAfter.\n\n[c]: https://example.com/c.png\n"],
+  ["images around a list in an item", "1. Open ![menu][a] first.\n\n   - a step\n\n   Then ![dialog][a] opens.\n\nDone.\n\n[a]: https://example.com/a.png\n"],
+  ["images around a list in a quote", "> ![a][1] ![b][1]\n>\n> - a step\n>\n> ![c][1]\n\nDone.\n\n[1]: https://example.com/a.png\n"],
   ["unsafe addresses", "See [the docs][1] and ![pic][2].\n\nMore.\n\n[1]: javascript:alert(1)\n[2]: javascript:alert(2)\n\nEnd.\n"],
   ["emoji next to links", "😀[😁][1]😂 [😀][1]\n\nMore.\n\n[1]: https://example.com/docs\n"],
   ["a definition in the last, unfinished line", "See [the docs][1].\n\nMore.\n\n[1]: https://example.com/docs"],
@@ -219,6 +221,32 @@ describe("a link whose text someone changed before its definition came", () => {
     expect(linesOf(finish(streaming))).toEqual(["One.", "Two."]);
   });
 
+  test.each(["Pic ![x][a] and [guide][b].", "[guide][b] and ![x][a]", "![x][a] and [guide][b].", "**Pic** ![x][a] and [guide][b]."])("shows each address that comes for %s", (line) => {
+    for (const change of ["typing", "undo"]) {
+      const streaming = setup();
+      const { editor, session } = streaming;
+      push(session, `${line}\n\n`);
+      type(editor, change === "typing" ? session.blockIds[0]! : "end");
+      push(session, "[a]: https://example.com/a.png\n\n");
+      if (change === "undo") expect(editor.run("undo").ok).toBe(true);
+      push(session, "[b]: https://example.com/b\n\nLast.\n");
+      const lines = linesOf(finish(streaming)).join("\n");
+      expect(lines, change).toContain("https://example.com/b");
+      if (change === "typing") expect(lines).toContain("https://example.com/a.png");
+    }
+  });
+
+  test("shows the address when they joined the line to the one before", () => {
+    const streaming = setup();
+    const { editor, session } = streaming;
+    push(session, "One.\n\nSee [guide][b].\n\nTwo.\n\n");
+    const caret = { blockId: session.blockIds[1]!, offset: 0 };
+    expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: caret, head: caret } }).ok).toBe(true);
+    expect(editor.run("deleteBackward").ok).toBe(true);
+    push(session, `[b]: ${address}\n\n`);
+    expect(linesOf(finish(streaming))).toEqual(["One.See [guide][b].", "Two.", `[b]: ${address}<${address}>`]);
+  });
+
   test("nothing is shown for an unsafe address", () => {
     const streaming = setup();
     push(streaming.session, "See [the docs][1].\n\n");
@@ -282,6 +310,25 @@ describe("the reader on its own", () => {
 
 describe("a very long answer with many references", () => {
   const many = (count: number, line: (i: number) => string): string => Array.from({ length: count }, (_, i) => line(i)).join("");
+
+  test("a long address used many times doesn't make a document of many times its length", () => {
+    const long = `https://example.com/${"a".repeat(60_000)}`;
+    const uses = "[1] ".repeat(15_000);
+    for (const text of [`${uses}\n\n[1]: ${long}\n\nEnd.\n`, `[1]: ${long}\n\n${uses}\n\nEnd.\n`]) {
+      let length = 0;
+      let shown = "";
+      const { ms } = timeFastest(() => {
+        const streaming = setup();
+        push(streaming.session, text, 4096);
+        const blocks = finish(streaming);
+        length = JSON.stringify(blocks).length;
+        shown = linesOf(blocks.slice(1)).join("\n");
+      });
+      expect(length).toBeLessThan(8_000_000);
+      expect(shown).toContain(`[1]: ${long}`);
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
 
   test("no address is lost past what is remembered", () => {
     const filler = "word ".repeat(200);

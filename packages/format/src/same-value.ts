@@ -1,5 +1,7 @@
 const isEmptyValue = (value: unknown): boolean => value === undefined || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
 
+const ownValue = (value: object, key: string): unknown => (Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined);
+
 /** Whether two JSON values are the same. The order of fields doesn't count, and a missing field is the same as an empty one. */
 export function isSameValue(first: unknown, second: unknown): boolean {
   const stack: [unknown, unknown][] = [[first, second]];
@@ -13,8 +15,9 @@ export function isSameValue(first: unknown, second: unknown): boolean {
       for (let i = 0; i < a.length; i++) if (a[i] !== other[i]) stack.push([a[i], other[i]]);
       continue;
     }
-    const [left, right] = [new Map(Object.entries(a)), new Map(Object.entries(b))];
-    for (const key of new Set([...left.keys(), ...right.keys()])) stack.push([left.get(key), right.get(key)]);
+    // Only a field of its own: names such as `constructor` are ones that text can hold.
+    for (const key of Object.keys(a)) stack.push([ownValue(a, key), ownValue(b, key)]);
+    for (const key of Object.keys(b)) if (!Object.hasOwn(a, key)) stack.push([undefined, ownValue(b, key)]);
   }
   return true;
 }

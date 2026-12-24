@@ -112,6 +112,8 @@ class Session implements StreamSession {
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
   #after: BlockId | null;
+  /** When the last block came in the place of others, those and the ones that came with it: an undo can take it out again. */
+  #besideAfter: readonly BlockId[] = [];
   /** The block the answer started after; null for the start of the document. */
   readonly #anchor: BlockId | null;
   /** The list inserted last, which may get further items: its last item, and the type this session gave it. */
@@ -137,6 +139,8 @@ class Session implements StreamSession {
   #unplaced: Definition[] = [];
   /** Whether some block went in as plain text, because the document refused it. */
   #hasPlainText = false;
+  /** Blocks that someone joined to another: their text is still there. */
+  readonly #joined = new Set<BlockId>();
   /** Whether the edit being applied is this session's own. */
   #isApplying = false;
   readonly #stopFollowing: () => void;
@@ -243,6 +247,7 @@ class Session implements StreamSession {
   /** Follows someone else's edit. */
   #follow(ops: readonly Operation[]): void {
     this.#inserted.follow(ops);
+    for (const op of ops) if (op.type === "merge_block") this.#joined.add(op.blockId);
     if (!this.#hasSuggested || this.state !== "streaming") return;
     const takesOut = ops.some((op) => {
       if (op.type === "remove_inline") return op.removed !== undefined && holdsSuggestion({ id: op.blockId, type: "", content: op.removed }, this.#suggestion);
@@ -308,7 +313,7 @@ class Session implements StreamSession {
       for (const edit of edits) {
         const planned = planEdit(doc, edit, isInUse);
         // A block that went in as plain text has another id. One that someone removed needs no address.
-        if (planned.state === "gone" ? this.#hasPlainText : planned.state === "changed") lost.push(edit);
+        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#joined.has(id)) : planned.state === "changed") lost.push(edit);
         if (planned.state !== "possible") continue;
         if (planned.replaces) replacements.push({ ops: planned.ops, replaces: planned.replaces });
         else append(contentOps, planned.ops);
@@ -342,7 +347,10 @@ class Session implements StreamSession {
     append(this.blockIds, ids);
     for (const { before, after } of replaced) {
       const last = after[after.length - 1];
-      if (this.#after !== null && before.includes(this.#after)) this.#after = last?.id ?? ids.at(-1) ?? this.#anchor;
+      if (this.#after !== null && before.includes(this.#after)) {
+        this.#after = last?.id ?? ids.at(-1) ?? this.#anchor;
+        this.#besideAfter = [...before, ...after.map((block) => block.id)];
+      }
       if (last && this.#list && before.includes(this.#list.id)) this.#list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
     }
   }
@@ -404,7 +412,7 @@ class Session implements StreamSession {
     if (blocks.length > 0) {
       let index = 0;
       if (this.#after !== null) {
-        const top = topIndexOf(doc, this.#after);
+        const top = topIndexOf(doc, this.#after) ?? this.#besideAfter.flatMap((id) => topIndexOf(doc, id) ?? []).at(-1);
         if (top === undefined) return fail("block_not_found", "The block the answer was being inserted after is gone.", "Cancel the stream and start it again.", { blockId: this.#after });
         index = top + 1;
         previous = doc.blocks[top]!.id;
@@ -428,7 +436,10 @@ class Session implements StreamSession {
         previous = block.id;
       }
       this.#list = isListless && part.blocks.length === 0 ? null : list;
-      if (blocks.length > 0) this.#after = blocks[blocks.length - 1]!.id;
+      if (blocks.length > 0) {
+        this.#after = blocks[blocks.length - 1]!.id;
+        this.#besideAfter = [];
+      }
     }
     return ok();
   }
@@ -490,6 +501,9 @@ function furtherItems(doc: Doc, written: { readonly id: BlockId; readonly lastIt
   }
   return { index, items: hasTask ? items.map(({ attrs: _attrs, ...item }) => ({ ...item, type: "list_item" })) : items, type: written.type, retype: [] };
 }
+
+/** The text blocks that an edit changes. */
+const textBlocksOf = (edit: BlockEdit): BlockId[] => (edit.type === "content" ? [edit.blockId] : edit.before.flatMap(({ id, content }) => (content ? [id] : [])));
 
 /** The definitions whose address is in what the edits would have written. */
 function usedDefinitions(edits: readonly BlockEdit[], definitions: readonly Definition[]): Definition[] {

@@ -19,6 +19,8 @@ interface FlatText {
 
 const ATOM = "\uFFFC";
 
+export const lengthOf = (inline: Inline): number => (isTextRun(inline) ? inline.text.length : 1);
+
 function flatten(content: readonly Inline[]): FlatText {
   const inlines: Inline[] = [];
   let text = "";
@@ -54,7 +56,15 @@ function stretchesThatStay(before: FlatText, after: FlatText): Stretch[] | null 
   const stretches: Stretch[] = [];
   const sameFrom = (from: number, at: number): number => {
     let length = 0;
-    while (at + length < after.text.length && before.text[from + length] === after.text[at + length] && isSameButMarks(before.inlines[from + length]!, after.inlines[at + length]!)) length++;
+    let was: Inline | undefined;
+    let is: Inline | undefined;
+    while (at + length < after.text.length && before.text.charCodeAt(from + length) === after.text.charCodeAt(at + length)) {
+      const [old, next] = [before.inlines[from + length]!, after.inlines[at + length]!];
+      if ((old !== was || next !== is) && !isSameButMarks(old, next)) break;
+      was = old;
+      is = next;
+      length++;
+    }
     steps -= length + 1;
     return length;
   };
@@ -78,13 +88,20 @@ function stretchesThatStay(before: FlatText, after: FlatText): Stretch[] | null 
 
 /** The operations, from the end of the text to its start, or null when `after` isn't `before` with parts taken out, or that takes too many. */
 export function shorteningOps(blockId: BlockId, before: readonly Inline[], after: readonly Inline[]): Operation[] | null {
-  const [old, next] = [flatten(before), flatten(after)];
+  // Most of a long text is the same, a whole inline at a time.
+  const most = Math.min(before.length, after.length);
+  let start = 0;
+  let offset = 0;
+  while (start < most && isSameValue(before[start], after[start])) offset += lengthOf(before[start++]!);
+  let same = 0;
+  while (same < most - start && isSameValue(before[before.length - 1 - same], after[after.length - 1 - same])) same++;
+  const [old, next] = [flatten(before.slice(start, before.length - same)), flatten(after.slice(start, after.length - same))];
   const stretches = stretchesThatStay(old, next);
   if (!stretches) return null;
   const ops: Operation[] = [];
   let end = old.text.length;
-  const removeTo = (offset: number): void => {
-    if (end > offset) ops.push({ type: "remove_inline", blockId, offset, length: end - offset });
+  const removeTo = (from: number): void => {
+    if (end > from) ops.push({ type: "remove_inline", blockId, offset: offset + from, length: end - from });
   };
   for (const { from, at, length } of stretches.reverse()) {
     if (ops.length > MAX_OPERATIONS) return null;
@@ -92,10 +109,10 @@ export function shorteningOps(blockId: BlockId, before: readonly Inline[], after
     // Parts under the same marks before and after change together.
     for (let to = length; to > 0; ) {
       const [was, is] = [old.inlines[from + to - 1]!, next.inlines[at + to - 1]!];
-      let start = to - 1;
-      while (start > 0 && old.inlines[from + start - 1] === was && next.inlines[at + start - 1] === is) start--;
-      changeMarks(ops, { blockId, from: from + start, to: from + to }, was.marks ?? [], is.marks ?? []);
-      to = start;
+      let first = to - 1;
+      while (first > 0 && old.inlines[from + first - 1] === was && next.inlines[at + first - 1] === is) first--;
+      changeMarks(ops, { blockId, from: offset + from + first, to: offset + from + to }, was.marks ?? [], is.marks ?? []);
+      to = first;
     }
     end = from;
   }
