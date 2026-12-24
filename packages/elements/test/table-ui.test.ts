@@ -386,6 +386,17 @@ describe("<molat-table-menu>", () => {
     expect(menu.open).toBe(true);
   });
 
+  test("Alt+F10 opens the menu before the next frame has drawn its button", async () => {
+    const controller = tableEditor();
+    controller.select(caret("above", 0));
+    const { surface, menu } = await mountMenu(controller);
+    surface.focus();
+    controller.select(caret("p11", 0));
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(menu.open).toBe(true);
+  });
+
   describe("column handles", () => {
     const handles = () => [...document.querySelectorAll<HTMLElement>(".molat-column-handle")];
     const pointer = (type: string, clientX: number) => new PointerEvent(type, { bubbles: true, cancelable: true, clientX, button: 0, pointerId: 1 });

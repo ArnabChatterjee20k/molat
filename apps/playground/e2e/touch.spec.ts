@@ -59,8 +59,65 @@ test("a new table's columns have room before anything is typed, and a width some
   await expect.poll(widths).toEqual([40, 88, 88]);
 });
 
+test("only a text being edited on screen has wider empty columns, not one that is read or printed", async ({ page }) => {
+  await ana(page).locator('[data-block-id="end"]').click();
+  await page.evaluate(() => window.molatDemo.a.run("insertTable", { rows: 2, columns: 3, headerRow: true }));
+  const width = () => ana(page).locator("table").evaluate((table: HTMLTableElement) => table.rows[0]!.cells[0]!.offsetWidth);
+  await expect.poll(width).toBe(88);
+  await page.emulateMedia({ media: "print" });
+  await expect.poll(width).toBeLessThan(50);
+  await page.emulateMedia({ media: "screen" });
+  await expect.poll(width).toBe(88);
+  await page.locator("#read-only-toggle").check();
+  await expect.poll(width).toBeLessThan(50);
+});
+
+/** Ben's suggestion, which Ana's copy has too. */
+async function benSuggests(page: Page): Promise<Locator> {
+  await page.evaluate(() => {
+    const { b } = window.molatDemo;
+    b.run("setSuggesting", { on: true });
+    b.apply({ ops: [{ type: "insert_inline", blockId: "start", offset: 0, inlines: [{ text: "Really " }] }], actor: b.actor });
+  });
+  const suggested = ana(page).locator('[data-block-id="start"] ins');
+  await expect(suggested).toBeVisible();
+  await expect(page.locator("molat-suggestions-panel li").first()).toBeAttached();
+  await suggested.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+  return suggested;
+}
+
+test("the pointer over a suggestion opens the card of that editor only, so Accept is by its person", async ({ page }) => {
+  const suggested = await benSuggests(page);
+  // Offline, so what is accepted here isn't in Ben's copy too.
+  await page.getByRole("button", { name: "Go offline" }).click();
+  await suggested.hover();
+  const accept = page.locator("molat-suggestion-card").getByRole("button", { name: "Accept suggestion" });
+  await expect(accept.first()).toBeVisible();
+  await expect(accept).toHaveCount(1);
+  await accept.click({ timeout: 5000 });
+  await expect(suggested).toHaveCount(0);
+  await expect(pane(page, "b").locator('[data-block-id="start"] ins')).toHaveCount(1);
+});
+
 test.describe("on a phone", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("the first tap on a suggestion opens its card, in a text nobody has pressed in yet", async ({ page }) => {
+    await (await benSuggests(page)).tap();
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 400)));
+    await expect(pane(page, "a").locator("molat-suggestion-card").getByRole("button", { name: "Accept suggestion" })).toBeVisible();
+  });
+
+  test("arrow keys bring a toolbar button clear of the fading end", async ({ page }) => {
+    const bar = pane(page, "a").locator("molat-toolbar .molat-bar");
+    await pane(page, "a").getByRole("button", { name: "Bold" }).first().focus();
+    const end = await bar.evaluate((element) => element.getBoundingClientRect().right - 24);
+    for (let press = 0; press < 12; press++) {
+      await page.keyboard.press("ArrowRight");
+      expect(await page.evaluate(() => document.activeElement!.getBoundingClientRect().right)).toBeLessThanOrEqual(end + 0.5);
+    }
+  });
 
   test("what one person suggests, the other accepts from the card and the panel", async ({ page }) => {
     await expect(page.locator("molat-suggestions-panel").first()).toBeHidden();
