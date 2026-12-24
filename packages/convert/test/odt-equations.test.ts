@@ -13,7 +13,7 @@ const shape = (blocks: readonly Block[]): unknown => JSON.parse(JSON.stringify(b
 const notationOf = (tex: string): string => {
   const reading = readTex(tex);
   if (!reading.ok) throw new Error(reading.problem);
-  return starMath(reading.math);
+  return starMath(reading.math) ?? "";
 };
 
 /** The file as LibreOffice saves it again: it keeps each description and the StarMath, but not the TeX in the formula. */
