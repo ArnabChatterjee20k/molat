@@ -34,9 +34,49 @@ test("Change tone suggests the selected words in that tone, as the agent, and ty
   await expect(surface(page)).toBeFocused();
   const last = await page.evaluate(() => window.molatWriter.changes.filter((change) => change.docChanged).at(-1)!.actor);
   expect(last).toMatchObject({ kind: "agent", id: "molat-writer" });
-  // Undo takes back what the person typed and leaves the suggestion.
-  await page.keyboard.press("Control+z");
-  await expect(notes(page).locator("ins")).toHaveText("Please note that merged later.");
+});
+
+for (const [name, run] of [
+  ["Shorten", (page: Page) => page.getByRole("button", { name: "Shorten" }).click()],
+  ["Expand", (page: Page) => page.getByRole("button", { name: "Expand" }).click()],
+  ["Turn into a table", async (page: Page) => {
+    await page.getByRole("button", { name: "Turn into" }).click();
+    await page.getByRole("menuitem", { name: "Table" }).click();
+  }],
+] as const) {
+  test(`undo right after ${name} takes the suggestion away, the next undo the typing, and redo brings both back`, async ({ page }) => {
+    await writeNotes(page);
+    await run(page);
+    await waitUntilIdle(page);
+    const listed = page.locator("#panel li[data-suggestion]");
+    await expect(listed.first()).toBeVisible();
+    const suggested = await surface(page).innerText();
+    await surface(page).focus();
+    await page.keyboard.press("Control+z");
+    await expect(listed).toHaveCount(0);
+    await expect(surface(page).locator("ins, del")).toHaveCount(0);
+    await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
+    await page.keyboard.press("Control+z");
+    await expect(notes(page)).toHaveText("My notes:");
+    await page.keyboard.press("Control+Shift+z");
+    await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
+    await page.keyboard.press("Control+Shift+z");
+    await expect(listed.first()).toBeVisible();
+    expect(await surface(page).innerText()).toBe(suggested);
+  });
+}
+
+test("the toolbar's Undo takes away a suggestion that is the only thing to undo", async ({ page }) => {
+  const undo = page.locator("#toolbar").getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeDisabled();
+  await notes(page).click();
+  await page.getByRole("button", { name: "Shorten" }).click();
+  await waitUntilIdle(page);
+  await undo.click();
+  await expect(surface(page).locator("ins, del")).toHaveCount(0);
+  await expect(undo).toBeDisabled();
+  await page.locator("#toolbar").getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(surface(page).locator("del")).toHaveCount(1);
 });
 
 test("Turn into a list, from the keyboard: the button keeps the focus, and accepting puts the list in place of the paragraph", async ({ page }) => {

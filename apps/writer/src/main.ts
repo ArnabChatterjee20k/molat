@@ -1,7 +1,7 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatSlashMenu, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
@@ -21,6 +21,7 @@ import { messageForFailure } from "./run-message.ts";
 import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
+import { createSuggestionUndo } from "./undo-suggestion.ts";
 import { createStubModel } from "./stub-model.ts";
 import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
@@ -59,7 +60,8 @@ const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
 });
 
 const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
-const editor = createEditor({ doc: kept.doc, actor: you });
+const suggestionUndo = createSuggestionUndo(createEditor({ doc: kept.doc, actor: you }));
+const { editor } = suggestionUndo;
 kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
@@ -70,6 +72,7 @@ byId<MolatToolbar>("toolbar").controller = editor;
 byId<MolatFindBar>("find-bar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
+byId<MolatSlashMenu>("slash-menu").controller = editor;
 byId<MolatBlockMenu>("block-menu").controller = editor;
 byId<MolatMathPopover>("math-popover").controller = editor;
 const panel = byId<MolatSuggestionsPanel>("panel");
@@ -295,6 +298,7 @@ const cancelledMessage = (session: StreamSession): string => (session.keptBlockI
 async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
   const on = skills.active();
+  const isFinished = suggestionUndo.watch(actor);
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
   if (!started.ok) return say(started.error.message);
   const session = started.value;
@@ -311,8 +315,10 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
   try {
     const result = await session.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
     if (session.state === "cancelled" || abort.signal.aborted) message = cancelledMessage(session);
-    else if (result.ok) message = `${mode === "direct" ? "Done." : "Suggested. Accept or reject it in the panel."}${skillNote(on)}`;
-    else {
+    else if (result.ok) {
+      if (mode === "suggested") isFinished();
+      message = `${mode === "direct" ? "Done." : "Suggested. Accept or reject it in the panel."}${skillNote(on)}`;
+    } else {
       message = result.error.message;
       // What arrived before the failure is still in the document: offer to take it out.
       if (session.blockIds.length > 0) {
@@ -406,6 +412,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
   const model = chooseModel();
   const actor = agentActor(model);
   const on = skills.active();
+  const isFinished = suggestionUndo.watch(actor);
   const started = startSuggestedReplacement(editor, target, actor);
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
@@ -427,6 +434,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
     else if (message === "") {
       const finished = replacement.finish();
       if (finished.ok) {
+        isFinished();
         await saveNote(replacement.suggestion, askedFor(what, on)).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
         // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
@@ -469,7 +477,9 @@ async function turnInto(to: ConvertedType): Promise<void> {
     if (abort.signal.aborted) message = "Cancelled.";
     else {
       const block = readConvertedBlock(answer, to, editor.schema.spec);
+      const isFinished = suggestionUndo.watch(actor);
       const suggested = block.ok ? suggestConversion(editor, target.value, block.value, actor) : block;
+      if (suggested.ok) isFinished();
       if (suggested.ok) creditConversion(target.value.blockIds, suggested.value);
       if (suggested.ok) await saveNote(suggested.value, askedFor(to === "list" ? "A list" : "A table", on)).catch(() => undefined);
       message = suggested.ok ? "Suggested. Accept or reject it in the panel." : suggested.error.message;
@@ -534,6 +544,7 @@ async function runCheck(asked?: CheckScope): Promise<void> {
       const parsed = parseCheckResult(answer, on.map((skill) => skill.name));
       if (!parsed.ok) message = parsed.error.message;
       else {
+        const isFinished = suggestionUndo.watch(actor);
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,
@@ -541,6 +552,7 @@ async function runCheck(asked?: CheckScope): Promise<void> {
           ...(scope === "agent" ? { mayChange: agentText.covers } : {}),
           saveDetails: saveNote,
         });
+        isFinished();
         await showKinds();
         const ownWords = outcome.skipped.filter(({ why }) => why === "not_asked").length;
         const skipped = outcome.skipped.length - ownWords + parsed.value.dropped;
