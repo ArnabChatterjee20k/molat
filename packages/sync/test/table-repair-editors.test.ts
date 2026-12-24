@@ -120,6 +120,48 @@ describe("bound editors repair tables (#668)", () => {
     expect(repaired.ok && repaired.value.problems.filter((problem) => problem.kind !== "gap")).toEqual([]);
   });
 
+  it("text typed in an empty hidden cell while someone else's repair removes it stays, whichever arrives first (#708)", () => {
+    const linesOf = (blocks: readonly Block[]): string[] => blocks.flatMap((block) => (block.children ? linesOf(block.children) : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : ""))));
+    const send = (from: Peer, to: Peer): void => Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc, Y.encodeStateVector(to.ydoc)));
+    for (const text of ["typed", ""]) {
+      for (const isRepairFirst of [true, false]) {
+        for (const make of ["insertRowAfter", "splitCell"] as const) {
+          const [a, b] = [load(storedUpdate(tableDoc()), 1), load(storedUpdate(tableDoc()), 2)];
+          exchange([a, b]);
+          if (make === "splitCell") {
+            // The merged cell's text goes in its first cell, so splitting it makes empty ones.
+            expect(a.editor.run("mergeCells", { cellIds: ["b", "d"] }).ok).toBe(true);
+            exchange([a, b]);
+          }
+          const known = new Set(findBlock(b.editor.doc, "t")!.children!.flatMap((child) => (child.children ?? []).map(({ id }) => id)));
+          // One deletes the column, while the other makes an empty cell in it.
+          expect(a.editor.run("deleteColumn", { cellId: "b" }).ok).toBe(true);
+          expect(b.editor.run(make, { cellId: make === "splitCell" ? "b" : "d" }).ok).toBe(true);
+          const made = findBlock(b.editor.doc, "t")!.children!.flatMap((child) => child.children ?? []).filter(({ id }) => !known.has(id)).at(-1)!;
+          const line = made.children![0]!.id;
+          const type = (): void => {
+            if (text) expect(b.editor.apply({ ops: [{ type: "insert_inline", blockId: line, offset: 0, inlines: [{ text }] }], actor: b.editor.actor }).ok).toBe(true);
+          };
+          if (isRepairFirst) {
+            send(b, a);
+            expect(findBlock(a.editor.doc, made.id)).toBeUndefined();
+            type();
+          } else {
+            type();
+          }
+          exchange([a, b]);
+          const doc = expectConverged([a, b]);
+          const name = `${make}, ${isRepairFirst ? "repair" : "text"} first`;
+          expect(linesOf(doc.blocks).filter((each) => each === "typed"), name).toEqual(text ? ["typed"] : []);
+          const grid = tableGrid(findBlock(doc, "t")!);
+          expect(grid.ok && grid.value.problems.filter((problem) => problem.kind !== "gap"), name).toEqual([]);
+          // With nothing typed the deleted column stays deleted, and no line is left over.
+          if (!text) expect([doc.blocks.map(({ id }) => id), grid.ok && grid.value.columnCount], name).toEqual([["above", "t", "below"], 1]);
+        }
+      }
+    }
+  });
+
   it("writes nothing when no table needs it: a peer's typing, or a peer's change outside a table", () => {
     const update = storedUpdate(tableDoc());
     const [a, b] = [load(update, 1), load(update, 2)];
