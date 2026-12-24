@@ -122,7 +122,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
     if (options.footer) items.push(pageText(fill(options.footer), page.height - margins.bottom / 2, column, baseSize, fonts));
   });
 
-  return writeDocument({
+  const bytes = await writeDocument({
     ...page,
     pages: pageItems,
     root,
@@ -138,6 +138,8 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
       creationDate: options.creationDate,
     },
   });
+  if (fonts.missing.size > 0) options.onCharactersMissing?.([...fonts.missing]);
+  return bytes;
 }
 
 /** What the slide's notes blocks hold, for its notes page: a container's blocks, or a text block's text as a paragraph. */

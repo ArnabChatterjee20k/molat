@@ -633,6 +633,19 @@ test("the Download menu saves the document as Word, PDF, OpenDocument and an e-b
   expect(Object.keys(bookFiles).filter((name) => /image-\d+\.svg$/.test(name))).toHaveLength(1);
 });
 
+test("the page names the characters a PDF can't show, and says nothing with one that has them all", async ({ page }) => {
+  const note = page.locator("#file-status");
+  await downloaded(page, "PDF");
+  await expect(note).toHaveText("");
+  await page.locator('#pane-a [data-block-id="start"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("Привет → Zoë");
+  await downloaded(page, "PDF");
+  await expect(note).toHaveText("Downloaded document.pdf. The PDF can't show some characters (П р и в е т →). Download as Word to keep them.");
+  await downloaded(page, "Word (.docx)");
+  await expect(note).toHaveText("");
+});
+
 test("a download asks for no picture of another site, and writes the alt text of one that can't be had", async ({ page }) => {
   await page.route("https://pictures.example/**", (route) => route.abort());
   await page.evaluate(() => {

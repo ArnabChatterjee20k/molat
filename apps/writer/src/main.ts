@@ -11,7 +11,7 @@ import { agentWordsAfterConversion, createAgentText } from "./agent-text.ts";
 import { mountActionMenu } from "./action-menu.ts";
 import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
 import { commandTargets, isSameText, maxCommandTargets, targetNow, textBlocksIn, type CommandTarget } from "./command-targets.ts";
-import { documentMarkdown, markdownFileName } from "./document-markdown.ts";
+import { documentFileName, documentMarkdown, leftOutNote } from "./document-markdown.ts";
 import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
 import { createMemoryBackend } from "@molat/backend/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
@@ -755,12 +755,43 @@ async function copyMarkdown(): Promise<void> {
 }
 function downloadMarkdown(): void {
   const { markdown, note } = documentMarkdown(editor.doc);
+  saveFile(new Blob([markdown], { type: "text/markdown" }), documentFileName(editor.doc, "md"), note);
+}
+/** Hands the browser a file to save. */
+function saveFile(file: Blob, name: string, note: string): void {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
-  link.download = markdownFileName(editor.doc);
+  link.href = URL.createObjectURL(file);
+  link.download = name;
   link.click();
   URL.revokeObjectURL(link.href);
-  say(`Downloaded ${link.download}.${note}`);
+  say(`Downloaded ${name}.${note}`);
+}
+type FileFormat = "docx" | "pdf";
+/** The text each file being made is to have: the one at the last press. */
+const inTheMaking = new Map<FileFormat, Doc>();
+/** What makes the file is loaded with the first one, so this fails without a network. */
+async function downloadAs(format: FileFormat): Promise<void> {
+  const isBeingMade = inTheMaking.has(format);
+  // The text as it is at the press, also when someone writes on meanwhile.
+  let { doc } = editor;
+  inTheMaking.set(format, doc);
+  say(`Making ${documentFileName(doc, format)}…`);
+  // Pressed again while it is on its way: that one gets the newer text. The other format is made too.
+  if (isBeingMade) return;
+  try {
+    const { documentFile: fileOf } = await import("../../playground/src/document-file.ts");
+    let made: Awaited<ReturnType<typeof fileOf>>;
+    do {
+      doc = inTheMaking.get(format)!;
+      made = await fileOf(format, doc);
+    } while (inTheMaking.get(format) !== doc);
+    saveFile(made.file, documentFileName(doc, format), made.note + leftOutNote(doc));
+  } catch (error) {
+    console.error(error);
+    say(`${documentFileName(inTheMaking.get(format)!, format)} could not be made. Try again.`);
+  } finally {
+    inTheMaking.delete(format);
+  }
 }
 byId("draft").addEventListener("click", draft);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
@@ -785,7 +816,11 @@ mountActionMenu(byId("tone-menu"), (value) => {
   if (tone) void changeTone(tone);
 }, focusText);
 mountActionMenu(byId("convert-menu"), (value) => void turnInto(value === "table" ? "table" : "list"), focusText);
-mountActionMenu(byId("export-menu"), (value) => (value === "copy" ? void copyMarkdown() : downloadMarkdown()), focusText);
+mountActionMenu(byId("export-menu"), (value) => {
+  if (value === "docx" || value === "pdf") void downloadAs(value);
+  else if (value === "copy") void copyMarkdown();
+  else downloadMarkdown();
+}, focusText);
 mountActionMenu(byId("check-menu"), (value) => {
   const scope = (Object.keys(scopeNames) as CheckScope[]).find((known) => known === value);
   if (scope) void runCheck(scope);
