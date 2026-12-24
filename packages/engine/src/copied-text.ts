@@ -7,15 +7,21 @@
 import type { AppliedOperation, CopiedText } from "./apply-operation.ts";
 import { contentText } from "./inline.ts";
 import type { Block, BlockId } from "./model.ts";
+import { REPLAY_WORK_LIMIT, withReplayLimits } from "./rebase.ts";
+import type { ChainLink } from "./rebase.ts";
 import type { Draft } from "./state.ts";
+import { TextOrigin } from "./text-origin.ts";
+import type { StepCopy } from "./text-origin.ts";
 
 /** A stretch of text that a suggested change takes from its place. */
 export interface LeavingText {
   readonly blockId: BlockId;
   readonly offset: number;
   readonly text: string;
-  /** The op of the draft that struck it, and where it starts in the text that op struck. Not set for the actor's own new text, which was taken out for real. */
-  readonly struckBy?: { readonly op: number; readonly start: number };
+  /** The op of the draft that struck it, or took it out, and where it starts in the text that op struck or took. */
+  readonly takenBy: { readonly op: number; readonly start: number };
+  /** Set for the actor's own new text, which isn't struck. */
+  readonly isTakenOut: boolean;
 }
 
 /** Runs a removal and says what text it took, in the order of `lines` (the blocks it can take text from). Nothing unless suggesting. */
@@ -37,7 +43,6 @@ export function leavingText(d: Draft, lines: readonly BlockId[], remove: () => v
 
 /** Notes in the draft's ops from `start` on, which put `leaving` in elsewhere, what struck text they hold a copy of. */
 export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: number): void {
-  if (!leaving.some(({ struckBy }) => struckBy)) return;
   const { applied } = d.run;
   // Copies are in the same order, without what their place can't hold and with something between lines in code.
   let next = 0;
@@ -48,7 +53,7 @@ export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: num
     const copies: CopiedText[] = [];
     for (const { id, text } of putIn(applied[i]!)) {
       for (let at = 0; at < text.length && next < leaving.length; ) {
-        const { text: source, struckBy } = leaving[next]!;
+        const { text: source, blockId, takenBy, isTakenOut } = leaving[next]!;
         if (from === source.length) {
           next++;
           from = 0;
@@ -61,7 +66,7 @@ export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: num
           else at++;
           continue;
         }
-        if (struckBy) copies.push({ blockId: id, at, length, opsBack: i - struckBy.op, from: { blockId: leaving[next]!.blockId, offset: struckBy.start + from } });
+        copies.push({ blockId: id, at, length, opsBack: i - takenBy.op, from: { blockId, offset: takenBy.start + from }, ...(isTakenOut ? { isTakenOut } : {}) });
         from += length;
         at += length;
       }
@@ -71,6 +76,33 @@ export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: num
 }
 
 const ATOM = "\uFFFC";
+
+/** What the ops of a step say they copied. */
+export function stepCopies(own: readonly ChainLink[], first: number = own[0]?.id ?? 0): StepCopy[] {
+  return own.flatMap(({ id, applied: { copies = [] } }) =>
+    // A strike before the step isn't its own.
+    copies.filter(({ opsBack }) => id - opsBack >= first).map(({ blockId, at, length, opsBack, from, isInLine, isTakenOut }): StepCopy => ({ copy: { op: id, blockId, offset: at }, struck: { op: id - opsBack, ...from }, length, ...(isInLine ? { isInLine } : {}), ...(isTakenOut ? { isTakenOut } : {}) })),
+  );
+}
+
+/**
+ * What the ops of an undo or redo say about copies, by their index: the same as those of the step (`own`) they take back
+ * or make again, about each other, for the text that is left of it after `later`. Then it is known however far back the
+ * step is, also once the log no longer has it.
+ */
+export function copiesAgain(own: readonly ChainLink[], later: readonly ChainLink[], applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[]): ReadonlyMap<number, readonly CopiedText[]> {
+  const known = stepCopies(own);
+  if (known.length === 0 || applied.length === 0) return new Map();
+  const again = new Map<number, CopiedText[]>();
+  const found = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => new TextOrigin(own, later, known).copiesAgain(applied.map(({ op }) => op), mirrors)) ?? [];
+  for (const { copy, struck, length, isInLine, isTakenOut } of found) {
+    const copied: CopiedText = { blockId: copy.blockId, at: copy.offset, length, opsBack: copy.op - struck.op, from: { blockId: struck.blockId, offset: struck.offset }, ...(isInLine ? { isInLine } : {}), ...(isTakenOut ? { isTakenOut } : {}) };
+    const others = again.get(copy.op);
+    if (others) others.push(copied);
+    else again.set(copy.op, [copied]);
+  }
+  return again;
+}
 
 /** How many characters two texts have in common from these places on. */
 function sameFrom(a: string, i: number, b: string, j: number): number {

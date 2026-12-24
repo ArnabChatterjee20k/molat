@@ -120,8 +120,13 @@ the end marker where its text starts names it (`joined-text.ts`):
 - **The empty line of a former place is kept the same way (#1122).** It goes when the move is accepted, rejected or undone, which
   is nobody's choice to remove what someone else is typing there. So `remove_block` leaves its entry with `joined: true`, without its
   suggestion, and its boundary. Text that arrives under that boundary is loose text, and shows as a line of its own where the
-  former place was. If the line is put back while it is still empty (undo), its new entry has the same `text` and `boundary`, so the
-  text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
+  former place was. A list item (or other container) that kept a former place and holds only such lines also keeps its entry, without its
+  suggestion and not marked `removed`: like any container left empty, it shows again only once a line in it does. So the words
+  stay an item of the list, as when they had arrived first. If someone removes the list, or another block around it, on
+  purpose while the move is still suggested, the words stay as a line where that block was. If the move was accepted or rejected before
+  that, they stay in their item, which shows as any item without its list does. Within the change that resolves the move, blocks that
+  go back after such an item get an order key after its key, as with equal keys the ids would decide. If the line is put back while it
+  is still empty (undo), its new entry has the same `text` and `boundary`, so the text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
 - **A cancelled answer's paragraphs are kept the same way (#1270).** Cancel removes only what nobody has changed, as far as this
   copy knows. Someone who is offline can have typed there. So its transaction has `keepsLateText`, and `remove_block` then
   leaves the entry of each text block with `joined: true`, without its suggestion, and its boundary. Text that arrives under that
