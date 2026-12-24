@@ -3767,7 +3767,28 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
   if (!isHeld && holdsOnlyStepText(root, own, origin())) return [op];
   // Each of these edits copies its parent's list of children.
   for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (peekSiblings(view(draft), parentOf(draft, removal.blockId)).length >> 6));
-  return own;
+  // It stays only for the pictures and the like that are the last of what was copied: the rest in it goes.
+  const isForLastOnly = !holdsMore(root, ownLength, ownIds) && [...ids].every((id) => ownIds.has(id));
+  return isForLastOnly ? withoutRest(draft, root, own, lastBlocks) : own;
+}
+
+/** The ops that leave only `kept` in a block, with what they are in. A table keeps its cells. `removals` take out its text. */
+function withoutRest(draft: Draft, root: Block, removals: readonly Operation[], kept: ReadonlySet<BlockId>): readonly Operation[] {
+  const holding = new Set<BlockId>();
+  for (const id of kept) for (let at: BlockId | null = id; at !== null && !holding.has(at) && peekBlock(view(draft), at); at = parentOf(draft, at)) holding.add(at);
+  const going = new Set<BlockId>();
+  const ops: Operation[] = [];
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    for (const child of next.children ?? []) {
+      if (holding.has(child.id) || isTableStructureType(child.type) || child.type === COLUMN) stack.push(child);
+      else {
+        subtreeIds(child, going);
+        ops.push({ type: "remove_block", blockId: child.id });
+      }
+    }
+  }
+  return [...removals.filter((op) => op.type !== "remove_inline" || !going.has(op.blockId)), ...ops];
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
@@ -4735,7 +4756,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (rebase.isGuess) found.isGuess = true;
     // Without a line to join it to, the line can still go back to where that was.
     if (reverted.type === "split_block" && mapped.length > 0 && ops.length === 0) staying.add(reverted.newBlockId);
-    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block") && peekBlock(view(draft), reverted.block.id)) {
+    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block" && op.blockId === reverted.block.id) && peekBlock(view(draft), reverted.block.id)) {
       // The step's own block stays for what others put in it: from here on it is one of theirs.
       for (const id of subtreeIds(reverted.block, new Set())) added().add(id);
       lines = null;
