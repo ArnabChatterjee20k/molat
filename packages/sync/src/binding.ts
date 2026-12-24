@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { defaultSchemaSpec, MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type MovedText, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
+import { contentLength, defaultSchemaSpec, MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type MovedText, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   attrsFromStored,
@@ -58,7 +58,7 @@ import {
 import { atomSpans, isHidingAny, shownContent, shownFormsOf, type AtomSpan, type ContentLimits, type TypeAndAttrs } from "./shown-form.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
-import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
+import { isOrderKey, keyBetween, keyForPlace, keysBetween, longestPlaced, lowestForPlace } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, firstKeyOf, isSameKey, type Placement, type Placer, type RemovedContainers, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { ComposedEdit } from "./composed-edit.ts";
@@ -2282,6 +2282,39 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const stray of straysInside.get(id) ?? []) if (shownParent.has(stray) && isStray(stray)) storeWhereShown(stray);
   };
 
+  /** The last split of the local change being written, until something else is put in: a new item can be for what it split off. */
+  let lastSplit: { readonly blockId: BlockId; readonly offset: number } | undefined;
+  /** The key it last gave an item for such a split, and the lowest one for that place: more lines put in there go between them. */
+  let linesAt: { readonly lowest: string; readonly key: string } | undefined;
+  /** The last text that change put in. */
+  let lastInsert: { readonly blockId: BlockId; readonly offset: number; readonly length: number } | undefined;
+  /**
+   * The order key for a new, empty container at `index`. Right after the one whose text was just split (Enter in a list
+   * item), it says where that was, so the items two people split off at the same moment stay in reading order (#1043).
+   */
+  const keyForNewContainer = (parent: BlockId | null, index: number): string => {
+    const key = keyAt(parent, index);
+    if (lastSplit === undefined) return key;
+    let child = lastSplit.blockId;
+    let inner = child;
+    for (let around = shownParent.get(child); around !== parent; around = shownParent.get(child)) {
+      if (around === undefined || around === null) return key;
+      inner = child;
+      child = around;
+    }
+    const siblings = siblingsOf(parent);
+    const next = siblings[index]?.order;
+    const after = next === undefined ? null : firstKeyOf(next);
+    if (inner === child || siblings[index - 1]?.id !== child || (after !== null && !isOrderKey(after))) return key;
+    // Without text that came right before it, the first of several lines: nobody else has that yet.
+    const isAfterInsert = lastInsert?.blockId === lastSplit.blockId && lastInsert.offset + lastInsert.length === lastSplit.offset;
+    const isNextLine = linesAt !== undefined && linesAt.key === after;
+    const own = isNextLine ? keyBetween(linesAt!.lowest, after) : keyForPlace(key, after, [indexOfShown(inner), isAfterInsert ? lastInsert!.offset : lastSplit.offset]);
+    if (own.length > longestPlaced) return key;
+    if (own !== key) linesAt = { lowest: isNextLine ? linesAt!.lowest : lowestForPlace(own), key: own };
+    return own;
+  };
+
   const applyOne = (op: Operation): void => {
     entriesChange();
     if (occupied.size > 0) {
@@ -2292,6 +2325,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       case "insert_inline": {
         const { found: { shared, segment }, offset } = placeInLine(op.blockId, op.offset);
         edit(shared, [{ retain: shared.segments.indexIn(segment, offset) }, ...inlinesToDelta(op.inlines, encoding)]);
+        lastInsert = { blockId: op.blockId, offset: op.offset, length: contentLength(op.inlines) };
         return;
       }
       case "remove_inline": {
@@ -2321,7 +2355,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       case "insert_block": {
         if (op.parentId !== null) entryOf(op.parentId);
         if (held !== nothingHeld) for (const id of blockIdsNamedBy(op)) if (held.holderOf.has(id)) copyIntoHolder(id);
-        const order = keyAt(op.parentId, op.index);
+        const order = op.block.children?.length === 0 ? keyForNewContainer(op.parentId, op.index) : keyAt(op.parentId, op.index);
+        lastSplit = undefined;
         writeBlock(op.block, op.parentId, op.index, order);
         placedLocally.push(op.block.id);
         return;
@@ -2366,6 +2401,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "split_block": {
+        lastSplit = op;
         settlePlaceAround(op.blockId);
         // The new block's boundary goes into the original's text, so nothing is copied: text a
         // peer types into the tail at the same time lands in the new block.
@@ -3034,6 +3070,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     fitting = new WeakMap();
     storedOtherwise.clear();
     straysInside = undefined;
+    lastSplit = undefined;
+    linesAt = undefined;
+    lastInsert = undefined;
     keptKeys.clear();
     const renamed = new Set<BlockId>();
     const changed = noChanges();

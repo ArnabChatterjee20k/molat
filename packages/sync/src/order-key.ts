@@ -48,6 +48,37 @@ export function keysBetween(before: string | null, after: string | null, count: 
   return keys;
 }
 
+/** Longest key made for a place (see `keyForPlace`): past it, many blocks in one gap would make each other's keys longer. */
+export const longestPlaced = 40;
+
+/**
+ * A key between `key` and `after` that sorts by `place` among those made for the same gap: two people who split one
+ * item at the same moment both get `key` for the new item, and their places in its text then decide the order.
+ * `place` is compared number by number. Returns `key` when there is no short one.
+ */
+export function keyForPlace(key: string, after: string | null, place: readonly number[]): string {
+  // Written like an integer part, whose first character says how long it is. The last digit is never "0".
+  const suffix = place.map(counter).join("") + digits[base >> 1]!;
+  let start = key;
+  // The same for every place, so not one that `after` goes on from: some places would fit before it, and others not.
+  while (after?.startsWith(start) && start.length <= longestPlaced) start = keyBetween(start, after);
+  const placed = start + suffix;
+  if (placed.length <= longestPlaced && !after?.startsWith(start)) return placed;
+  return key;
+}
+
+/** The lowest key for the place that `keyForPlace` made `key` for. */
+export function lowestForPlace(key: string): string {
+  return key.slice(0, -1) + digits[1]!;
+}
+
+/** A whole number as digits that sort as the number does. */
+function counter(value: number): string {
+  let written = "";
+  for (let rest = value; rest > 0 || written === ""; rest = Math.floor(rest / base)) written = digits[rest % base]! + written;
+  return String.fromCharCode("a".charCodeAt(0) + written.length - 1) + written;
+}
+
 /** Whether `key` is a well-formed order key. */
 export function isOrderKey(key: unknown): key is string {
   if (typeof key !== "string" || key.length === 0) return false;

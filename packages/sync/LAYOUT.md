@@ -399,6 +399,13 @@ their keys stay short too. Inserts that keep landing inside the last gap grow th
 worst case of fractional keys: about one character per five or six inserts when each goes before the
 last one, and up to about one per two when they alternate between going forward and back.
 
+**Lines split off a list item.** Enter in a list item puts an empty item after it and moves the split-off line in there.
+That item has no text of its own to sort by, so its key says where the split was: the key between its neighbours, then
+the place of the line in its item and of the split in the line, as digits that sort as numbers (`keyForPlace`). Two people
+who press Enter in one item at the same moment get the same key up to there, so the items stay in reading order. More
+lines put in at that place in the same change get keys right before the last one, so theirs stay together. Readers only
+compare keys, so older ones show the same order. Such keys are about five characters longer, and none is made past 40.
+
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
 key, the binding gives that run of siblings fresh keys in the same transaction.
