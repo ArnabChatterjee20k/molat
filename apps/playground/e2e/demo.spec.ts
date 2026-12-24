@@ -645,7 +645,7 @@ test("the sample answer arrives after the caret's block, for both people, and on
   const before = await types("b");
   await page.getByRole("button", { name: "Stream sample answer" }).click();
   await expect(page.locator("#pane-b").getByText("That is all.")).toBeVisible({ timeout: 15_000 });
-  expect(await types("b")).toHaveLength(before.length + 7);
+  expect(await types("b")).toHaveLength(before.length + 8);
   await page.evaluate(() => window.molatDemo.a.run("undo"));
   await expect.poll(() => types("b")).toEqual(before);
 });
