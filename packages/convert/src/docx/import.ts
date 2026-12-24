@@ -1,5 +1,5 @@
 // .docx (WordprocessingML) → Molat Doc.
-import type { Block, BlockId, Doc, ImageAlign, Inline, JsonValue, Mark } from "@molat/engine";
+import type { Block, BlockId, Doc, ImageAlign, Inline, InlineAtom, JsonValue, Mark } from "@molat/engine";
 import { calloutTones, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isCalloutTone, isTextRun } from "@molat/engine";
 import { isExportableImageSrc } from "../url.ts";
 import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, textOf, XmlSyntaxError, type XmlElement } from "../xml.ts";
@@ -29,6 +29,7 @@ import {
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
 import { equationPieces, type EquationPiece } from "./equation.ts";
+import type { equationTex } from "./equation-tex.ts";
 import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
 import { addParagraph, placeBoxesAfterJoined, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
@@ -106,7 +107,8 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
  * become users whose id is the name.
  *
  * Footnotes and endnotes become a number in the text, such as `[1]`, and paragraphs after the last one. The text of a
- * text box follows the paragraph it is on, and an equation is one line of text.
+ * text box follows the paragraph it is on. An equation is math with its TeX; one that TeX can't hold, or that has tracked
+ * changes in it, is one line of text.
  */
 export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<DocxReview> {
   const files = unzip(file instanceof Uint8Array ? file : new Uint8Array(file), options.maxUnpackedBytes ?? 256 * 1024 * 1024);
@@ -139,6 +141,7 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
     tableCellCount: 0,
     notes: { byKey: new Map(), references: [] },
     boxBlocks: new WeakSet(),
+    equationTex: [mainPath, pathOfType("/footnotes"), pathOfType("/endnotes")].some((path) => holdsEquation(files, path)) ? (await import("./equation-tex.ts")).equationTex : null,
     leftOut: new LeftOut(),
     review: {
       authorOf,
@@ -174,6 +177,11 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
   placeBoxesAfterJoined(blocks, ctx.boxBlocks);
   if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
   return { doc: { blocks }, threads, suggestions: suggestionsIn(blocks, ctx.review.suggestions), leftOut: ctx.leftOut.items };
+}
+
+function holdsEquation(files: PackageFiles, path: string | undefined): boolean {
+  const bytes = path === undefined ? undefined : fileAt(files, path);
+  return bytes !== undefined && decodeXmlBytes(bytes).includes("oMath");
 }
 
 /** The suggestions the blocks still carry, in document order, with their dates. */
@@ -698,6 +706,8 @@ interface ReadContext {
   readonly notes: Notes;
   /** Blocks that came from text boxes: they stand next to a paragraph and are no part of it. */
   readonly boxBlocks: WeakSet<MutableBlock>;
+  /** Equations as TeX; null when the file has none. */
+  readonly equationTex: typeof equationTex | null;
   readonly leftOut: LeftOut;
   readonly review: ReviewReading;
 }
@@ -939,6 +949,12 @@ function readMarkRevisions(pPr: XmlElement | undefined, review: ReviewReading): 
 
 const noElement: XmlElement = { name: "", attrs: {}, children: [] };
 
+/** Whether a paragraph's start or end is a tracked change. It has to stay a paragraph then: a block would come or go as a whole. */
+function isSplitOrJoined(p: XmlElement, { review }: ReadContext): boolean {
+  const before = review.flow.paragraphs.at(-1);
+  return before?.insertion !== undefined || before?.deletion !== undefined || childElements(firstChild(firstChild(p, "w:pPr"), "w:rPr") ?? noElement).some(({ name }) => /^w:(?:ins|del|moveFrom|moveTo)$/.test(name));
+}
+
 /** Text outside any tracked change was read: the next tracked change starts a new suggestion. */
 function afterUntrackedText(review: ReviewReading): void {
   if (review.revisions.length === 0) review.neighbors.clear();
@@ -1029,9 +1045,11 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
         collectLines(alternateContent(element), ctx, quoteDepth, lines);
         break;
       case "m:oMathPara":
-      case "m:oMath":
-        lines.push({ block: textBlock(ctx, "paragraph", undefined, equationInlines(element, ctx)), role: "block" });
+      case "m:oMath": {
+        const content = equationInlines(element, ctx);
+        for (const block of equationBlocks(content, ctx) ?? [textBlock(ctx, "paragraph", undefined, content)]) lines.push({ block, role: "block" });
         break;
+      }
       case "w:altChunk":
         ctx.leftOut.add("embedded_document", "");
         break;
@@ -1405,7 +1423,12 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
   }
   // A paragraph that only holds a text box is that box.
   if (segments.length === 0 && inlines.length === 0 && boxes.length > 0) return withRest([]);
-  if (segments.length === 0) return withRest([{ block: makeText(content), role: lineRole, indent }]);
+  if (segments.length === 0) {
+    // An equation Word shows on a line of its own.
+    const isAlone = role.kind !== "heading" && role.kind !== "code" && firstChild(p, "m:oMathPara") !== undefined && !isSplitOrJoined(p, ctx);
+    const equations = isAlone ? equationBlocks(content, ctx) : null;
+    return withRest((equations ?? [makeText(content)]).map((block): Line => ({ block, role: lineRole, indent })));
+  }
   const lines: Line[] = [];
   for (const segment of segments) {
     if (!Array.isArray(segment)) lines.push({ block: segment, role: "block", indent });
@@ -1427,11 +1450,11 @@ function codeBlock(ctx: ReadContext, content: Inline[], language: string | null)
 
 const isReviewMarkType = (type: string) => type === COMMENT_MARK || type === INSERTION_MARK || type === DELETION_MARK;
 
-/** Code is plain text: breaks become newlines, atoms are dropped, and only comments and suggestions stay marked. */
+/** Code is plain text: breaks become newlines, equations their TeX, other atoms are dropped, and only comments and suggestions stay marked. */
 function codeContent(content: readonly Inline[]): Inline[] {
   return normalizeInlines(
     content.flatMap((inline): Inline[] => {
-      const text = isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "";
+      const text = isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : isEquation(inline) ? inline.attrs.tex : "";
       const marks = (inline.marks ?? []).filter((mark) => isReviewMarkType(mark.type));
       return text ? [marks.length > 0 ? { text, marks } : { text }] : [];
     }),
@@ -1556,12 +1579,26 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
   }
 }
 
-/** An equation as text, with the comments and suggestions open here and the changes tracked in it. */
+/** Equations as blocks of their own; null when there is anything beside them, or a comment or suggestion on them, which only text can carry. */
+function equationBlocks(content: readonly Inline[], ctx: ReadContext): MutableBlock[] | null {
+  const equations = content.filter(isEquation).filter(({ marks }) => !marks);
+  return content.length > 0 && equations.length === content.length ? equations.map(({ attrs: { tex } }) => ({ id: ctx.createId(), type: "math_block", attrs: { tex } })) : null;
+}
+
+/** Math this file read. `texOf` from `@molat/engine/math` would load the TeX reader for every file. */
+function isEquation(inline: Inline): inline is InlineAtom & { readonly attrs: { readonly tex: string } } {
+  return !isTextRun(inline) && inline.type === "math";
+}
+
+/** Equations as math, or as text with the changes tracked in it, with the comments and suggestions open here. */
 function equationInlines(element: XmlElement, ctx: ReadContext): Inline[] {
+  if (element.name === "m:oMathPara") return childElements(element).flatMap((child) => equationInlines(child, ctx));
+  const tex = element.name === "m:oMath" ? ctx.equationTex?.(element) : undefined;
   const inlines: Inline[] = [];
   const sink: InlineSink = { push: (inline) => inlines.push(inline), block: () => undefined, checkbox: () => undefined };
   const read = (piece: EquationPiece): void => ("text" in piece ? pushMarked(piece, sink, ctx) : withRevision(piece.change, ctx.review, () => piece.pieces.forEach(read)));
-  equationPieces(element).forEach(read);
+  if (typeof tex === "string") pushMarked({ type: "math", attrs: { tex } }, sink, ctx);
+  else equationPieces(element).forEach(read);
   return inlines;
 }
 

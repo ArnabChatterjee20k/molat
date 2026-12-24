@@ -467,9 +467,13 @@ describe("someone removes blocks and undoes it while someone else removes blocks
         expect([...textOf(ann.editor.doc)].sort()).toEqual([...start].sort());
       }),
       {
-        numRuns: propertyRuns() + 1,
-        // Line "b" comes back with the text of "g" first, and then with only a part of its own.
-        examples: [[[{ what: "selection", pick: 1, to: 378, start: 1, end: 0 }, { what: "selection", pick: 288, to: 588, start: 0, end: 0 }], [{ what: "block", pick: 0, to: 0, start: 0, end: 0 }, { what: "block", pick: 0, to: 0, start: 0, end: 0 }]]],
+        numRuns: propertyRuns() + 2,
+        examples: [
+          // Line "b" comes back with the text of "g" first, and then with only a part of its own.
+          [[{ what: "selection", pick: 1, to: 378, start: 1, end: 0 }, { what: "selection", pick: 288, to: 588, start: 0, end: 0 }], [{ what: "block", pick: 0, to: 0, start: 0, end: 0 }, { what: "block", pick: 0, to: 0, start: 0, end: 0 }]],
+          // Line "d" comes back empty in its list, and gets a part of its own text after that.
+          [[{ what: "selection", pick: 879, to: 7, start: 1, end: 0 }, { what: "block", pick: 400, to: 0, start: 0, end: 0 }, { what: "selection", pick: 0, to: 202, start: 0, end: 0 }], [{ what: "block", pick: 555, to: 0, start: 0, end: 0 }]],
+        ],
       },
     );
   }, 60_000);
