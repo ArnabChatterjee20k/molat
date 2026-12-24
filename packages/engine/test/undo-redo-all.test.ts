@@ -514,6 +514,29 @@ describe("changes that were taken back", () => {
     expect(caret).toMatchObject({ kind: "text", anchor: { blockId: "p", offset: 3 }, head: { blockId: "p", offset: 3 } });
   });
 
+  it("says that nothing is left of typing instead of taking another letter, so that a press goes on to the step below", () => {
+    const session = new Session([paragraph("p", "Buy milk now")]);
+    const cut = (who: Actor, from: number, to: number) => {
+      session.caret(who, "p", from, to);
+      expect(session.run(who, "deleteBackward", undefined, 5000)).toBe(true);
+    };
+    const step = (who: Actor, mode: "undo" | "redo") => replay(session.state, who, mode, { time: (session.time += 5000) });
+    session.caret(ann, "p", 8);
+    session.run(ann, "insertText", { text: "aa " }, 5000);
+    cut(ann, 0, 1);
+    cut(ann, 2, 3);
+    cut(ben, 9, 13);
+    cut(ben, 8, 9);
+    cut(ben, 0, 8);
+    for (const [who, mode] of [[ann, "undo"], [ben, "undo"], [ann, "undo"], [ben, "redo"]] as const) {
+      const result = step(who, mode);
+      if (!result.ok) throw new Error(result.error.message);
+      session.state = result.value.state;
+    }
+    expect(linesOf(session.state).map(textOf)).toEqual(["B "]);
+    expect(step(ann, "undo")).toMatchObject({ ok: false, error: { details: { cause: { code: "target_gone", details: { isNothingLeft: true } } } } });
+  });
+
   it.each(["auto", "mapped", "shortened"] as const)("takes typing back whose space came back in the line below (#1321, %s)", (path) => {
     const session = new Session([paragraph("p", "milk today"), paragraph("q", "Call the bank")]);
     const step = (who: Actor, command: string, line: string, from: number, to = from, args?: Args): void => {

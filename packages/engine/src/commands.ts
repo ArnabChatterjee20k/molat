@@ -3444,7 +3444,7 @@ function takingOwnText(state: EditorState, actor: Actor, options: ApplyOptions &
   const textIn = (doc: DocView, id: BlockId) => contentText(peekBlock(doc, id)?.content ?? []);
   if ([...lines].every((id) => textIn(view(draft), id) === textIn(viewOf(replayed.state.doc), id))) return ok(replayed);
   const first = ranges[ranges.length - 1];
-  if (!first) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (!first) return conflict(allGone(state.doc, own, later));
   // The caret goes where the text was.
   const caret = { blockId: first.blockId, offset: first.offset };
   return finishDraft(draft, { ...options, mirrors, preferredSelection: { kind: "text", anchor: caret, head: caret } });
