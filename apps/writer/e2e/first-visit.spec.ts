@@ -127,6 +127,23 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
   });
 }
 
+test("no two buttons of the command bar overlap at phone width, and each can be reached", async ({ page, inputMode }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWriter(page, inputMode);
+  const buttons = page.locator(".commands > button:visible, .commands > ui-menu button:visible");
+  await expect(buttons).toHaveText(["Rewrite", "Shorten", "Expand", "Continue", "Change tone…", "Turn into…", "Skills", "Export…"]);
+  const edges = await buttons.evaluateAll((all) => all.map((button) => {
+    const { left, right } = button.getBoundingClientRect();
+    return { left, right, isTextInside: button.scrollWidth <= button.clientWidth };
+  }));
+  for (const [index, { left, isTextInside }] of edges.entries()) {
+    expect(isTextInside).toBe(true);
+    if (index > 0) expect(left).toBeGreaterThanOrEqual(edges[index - 1]!.right);
+  }
+  await command(page, "Export…").click();
+  await expect(page.getByRole("menuitem", { name: "Copy as Markdown" })).toBeInViewport({ ratio: 1 });
+});
+
 test("the text can be copied and downloaded as Markdown, without suggestions that aren't accepted", async ({ page, context, inputMode }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await openWriter(page, inputMode, "&stubDelay=0");
