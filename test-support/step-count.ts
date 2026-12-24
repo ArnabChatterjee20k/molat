@@ -16,13 +16,18 @@ export interface Growth {
 }
 
 let session: Session | undefined;
+let countedPackages: readonly string[] = [];
 
 /**
  * Loads modules so that countSteps sees inside their functions: V8 counts only the loops and
  * branches of functions it first ran after counting started. So import the code under test through
  * this, never with a static import in the same file.
+ *
+ * `packages` names installed packages whose steps count too, for code that has to use one in a way
+ * that doesn't make it walk everything. A static import of those is fine, as long as nothing runs them first.
  */
-export function loadCounted<T>(load: () => Promise<T>): Promise<T> {
+export function loadCounted<T>(load: () => Promise<T>, packages: readonly string[] = []): Promise<T> {
+  countedPackages = packages;
   if (!session) {
     session = new Session();
     session.connect();
@@ -32,7 +37,7 @@ export function loadCounted<T>(load: () => Promise<T>): Promise<T> {
   return load();
 }
 
-/** How many steps `run` takes in this repo's code. Throws when none were seen. */
+/** How many steps `run` takes in this repo's code (and in the packages `loadCounted` was given). Throws when none were seen. */
 export function countSteps(run: () => unknown): number {
   takeCounts();
   const scans = startCountingScans();
@@ -56,11 +61,11 @@ export async function countStepsAsync(run: () => Promise<unknown>): Promise<numb
   return takeSteps() + scans.counted();
 }
 
-/** The steps in this repo's code since the counts were last taken. */
+/** The steps in the code that counts since the counts were last taken. */
 function takeSteps(): number {
   let steps = 0;
   for (const script of takeCounts()) {
-    if (!isOurs(script.url)) continue;
+    if (!isCounted(script.url)) continue;
     for (const { ranges } of script.functions) for (const range of ranges) steps += range.count;
   }
   if (steps === 0) throw new Error("No steps were counted: load the code under test with loadCounted.");
@@ -82,7 +87,11 @@ function growthOf(smallSteps: number, largeSteps: number, limit: number): Growth
   return { ratio, text: `large ${largeSteps} steps / small ${smallSteps} steps = ${ratio.toFixed(1)}x, limit ${limit}` };
 }
 
-const isOurs = (url: string): boolean => url !== "" && !url.startsWith("node:") && !url.includes("/node_modules/") && !url.includes("/test-support/step-count.ts");
+const isCounted = (url: string): boolean =>
+  url !== "" &&
+  !url.startsWith("node:") &&
+  !url.includes("/test-support/step-count.ts") &&
+  (!url.includes("/node_modules/") || countedPackages.some((name) => url.includes(`/node_modules/${name}/`)));
 
 /** The counts since the last call. The session is in this process, so it answers before `post` returns. */
 function takeCounts(): Profiler.ScriptCoverage[] {
