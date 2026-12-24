@@ -144,7 +144,7 @@ class Writer {
       const node = flat[i]!;
       const leaf = leafOf(node);
       const isFunction = isFunctionName(coreOf(node));
-      if (this.#held < maxHeldTerms && (isFunction || coreOf(node).attributes?.largeop)) {
+      if (this.#held < maxHeldTerms && (isFunction || isLargeSign(coreOf(node)))) {
         // The thin space after a function's name comes with the structure.
         const from = isFunction && flat[i + 1]?.tag === "mspace" ? i + 2 : i + 1;
         const to = endOfTerm(flat, from);
@@ -182,6 +182,12 @@ class Writer {
     return el("m:r", undefined, properties("r", style) + (style === "" ? slantedRun : uprightRun) + `<m:t xml:space="preserve">${escapeText(text)}</m:t>`);
   }
 
+  /** A sign in the properties of a structure, where the format takes one character. */
+  #sign(name: string, sign: string): string {
+    if (sign.length > 1) this.fits = false;
+    return val(name, sign);
+  }
+
   #of(name: string, node: MathNode | undefined): string {
     return el(`m:${name}`, undefined, this.#part(node));
   }
@@ -195,7 +201,7 @@ class Writer {
     const sign = coreOf(node);
     // In a line of text the limits of a sum go beside it, as in TeX.
     const areBeside = node.tag.startsWith("ms") || (!this.#isBlock && sign.attributes?.movablelimits === "true");
-    const settings = val("chr", sign.text!) + val("limLoc", areBeside ? "subSup" : "undOvr") + (below ? "" : val("subHide", 1)) + (above ? "" : val("supHide", 1));
+    const settings = this.#sign("chr", sign.text!) + val("limLoc", areBeside ? "subSup" : "undOvr") + (below ? "" : val("subHide", 1)) + (above ? "" : val("supHide", 1));
     return el("m:nary", undefined, properties("nary", settings) + (below ? this.#of("sub", below) : el("m:sub")) + (above ? this.#of("sup", above) : el("m:sup")) + el("m:e", undefined, term));
   }
 
@@ -247,8 +253,8 @@ class Writer {
     const place = isBelow ? "bot" : "top";
     if (sign === "_" || (sign === "¯" && mark!.attributes?.stretchy === "true")) return el("m:bar", undefined, properties("bar", val("pos", place)) + this.#of("e", base));
     const combining = isBelow ? undefined : accentMarks.get(sign);
-    if (combining) return el("m:acc", undefined, properties("acc", val("chr", combining)) + this.#of("e", base));
-    return el("m:groupChr", undefined, properties("groupChr", val("chr", sign) + val("pos", place) + val("vertJc", isBelow ? "top" : "bot")) + this.#of("e", base));
+    if (combining) return el("m:acc", undefined, properties("acc", this.#sign("chr", combining)) + this.#of("e", base));
+    return el("m:groupChr", undefined, properties("groupChr", this.#sign("chr", sign) + val("pos", place) + val("vertJc", isBelow ? "top" : "bot")) + this.#of("e", base));
   }
 
   /** Brackets that grow, around what may be parted by signs that grow with them. */
@@ -264,7 +270,7 @@ class Writer {
       } else parts.at(-1)!.push(node);
     }
     if (parts.length > maxBracketParts) this.fits = false;
-    const settings = val("begChr", open ? all[0]!.text! : "") + (separator && val("sepChr", separator)) + val("endChr", close ? all.at(-1)!.text! : "");
+    const settings = this.#sign("begChr", open ? all[0]!.text! : "") + (separator && this.#sign("sepChr", separator)) + this.#sign("endChr", close ? all.at(-1)!.text! : "");
     return el("m:d", undefined, properties("d", settings) + parts.map((part) => el("m:e", undefined, this.row(part) || this.#part(undefined))).join(""));
   }
 
@@ -295,6 +301,9 @@ const isNothing = (node: MathNode): boolean => node.tag === "mrow" && childrenOf
 function coreOf(node: MathNode): MathNode {
   return /^(?:msu|mun|mov)/.test(node.tag) && !node.attributes?.accent && !node.attributes?.accentunder ? node.children![0]! : node;
 }
+
+/** A sum, an integral and the like. One struck through is two characters, which the format has no place for: it is written as text. */
+const isLargeSign = ({ text = "", attributes }: MathNode): boolean => attributes?.largeop !== undefined && text.length === 1;
 
 /** `sin`, `lim` and the like. */
 const isFunctionName = ({ tag, text, attributes }: MathNode): boolean => (tag === "mi" ? functions.has(text!) : tag === "mo" && attributes?.movablelimits !== undefined && !attributes.largeop);
