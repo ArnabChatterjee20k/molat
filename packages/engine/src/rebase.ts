@@ -118,6 +118,13 @@ let probes = new Map<string, LogProbe | null>();
 // Whether a join point moved a removal's text before a step's end, by removal and end. Kept for one replay.
 let movedAtJoin = new Map<string, boolean>();
 
+/**
+ * Most position updates one undo or redo may spend restoring a step that later changes touched
+ * (about a tenth of a second). Past it, the step is reported as a conflict instead of freezing
+ * the editor.
+ */
+export const REPLAY_WORK_LIMIT = 4_000_000;
+
 /** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
 class WorkExhausted extends Error {}
 
@@ -1194,13 +1201,14 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
   return false;
 }
 
-/** The blocks and parents that the ops of a step touch, with the blocks inside those it inserted: undoing that takes them too. */
+/** The blocks and parents that the ops of a step touch, with the blocks inside those it inserted: undoing that takes them too. And the lines it copied text from, which can be in one it struck. */
 function blocksOfStep(step: readonly ChainLink[]): Set<string> {
   const ids = new Set<string>();
   for (const { applied } of step) {
     for (const id of touchedBy(applied)) ids.add(id);
     for (const id of applied.removedIds ?? []) ids.add(id);
     if (applied.op.type === "insert_block") subtreeIds(applied.op.block, ids);
+    for (const { from } of applied.copies ?? []) ids.add(from.blockId);
   }
   return ids;
 }

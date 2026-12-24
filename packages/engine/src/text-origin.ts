@@ -30,6 +30,10 @@ export interface StepCopy {
   readonly copy: { readonly op: number; readonly blockId: BlockId; readonly offset: number };
   readonly struck: { readonly op: number; readonly blockId: BlockId; readonly offset: number };
   readonly length: number;
+  /** Set when `struck` is in the line as it is after that op, wherever the op was. */
+  readonly isInLine?: boolean;
+  /** Set when it was taken out for real, not struck. */
+  readonly isTakenOut?: boolean;
 }
 
 /** Where in a line a part of a `StepCopy` is, or of the text it is a copy of. */
@@ -38,6 +42,21 @@ interface Copied {
   readonly isCopy: boolean;
   readonly blockId: BlockId;
   readonly from: number;
+  readonly length: number;
+  readonly isInLine: boolean;
+}
+
+/** A `StepCopy` that an undo or redo makes again, or takes back: which one, with its ops by their index in that. */
+export interface CopyAgain extends StepCopy {
+  readonly of: number;
+}
+
+/** Text of a `StepCopy` in what an op of an undo or redo puts in or takes out, or in a line: from `offset` on there, and `at` in the copied text. */
+interface CopiedPiece {
+  readonly op: number;
+  readonly blockId: BlockId;
+  readonly offset: number;
+  readonly at: number;
   readonly length: number;
 }
 
@@ -65,28 +84,33 @@ export class TextOrigin {
   /** What each line held that was removed whole. */
   private readonly removedLines = new Map<BlockId, TakenText>();
   private followed = 0;
+  private readonly copies: readonly StepCopy[];
 
   /** Where text came from once `own`, the ops of the step, and those `later` were applied. `copies` is what the step copied of text it struck. */
   constructor(own: readonly ChainLink[], later: readonly ChainLink[], copies: readonly StepCopy[] = []) {
+    this.copies = copies;
     const copiedBy = new Map<number, Copied[]>();
-    copies.forEach(({ copy, struck, length }, of) => {
-      for (const [{ op, blockId, offset }, isCopy] of [[copy, true], [struck, false]] as const) {
-        const by = copiedBy.get(op);
-        if (by) by.push({ of, isCopy, blockId, from: offset, length });
-        else copiedBy.set(op, [{ of, isCopy, blockId, from: offset, length }]);
-      }
+    copies.forEach(({ copy, struck, length, isInLine = false }, of) => {
+      const { blockId } = struck;
+      addTo(copiedBy, copy.op, { of, isCopy: true, blockId: copy.blockId, from: copy.offset, length, isInLine: false });
+      addTo(copiedBy, struck.op, { of, isCopy: false, blockId, from: struck.offset, length, isInLine });
     });
     // Striking text in pieces moves none of it, so all the pieces can be told at once.
     let told: Copied[] = [];
     for (const { id, applied: { op } } of own) {
-      if (op.type !== "add_mark" && op.type !== "set_block") {
+      if (op.type !== "add_mark" && op.type !== "remove_mark" && op.type !== "set_block") {
         this.tellCopied(told);
         told = [];
       }
+      const start = op.type === "insert_inline" || op.type === "remove_inline" ? op.offset : op.type === "add_mark" ? op.from : 0;
+      const copied = copiedBy.get(id) ?? [];
+      const changed = copied.filter(({ isInLine }) => !isInLine).map((part) => ({ ...part, from: part.from + start }));
+      // Text that goes takes along what is known of it, for when it is put back.
+      if (op.type === "remove_inline" || op.type === "remove_block") this.tellCopied(changed);
+      else told.push(...changed);
+      told.push(...copied.filter(({ isInLine }) => isInLine));
       this.take(op, this.takenBy(op, id));
       this.put(op, (_, text) => [{ length: text.length, origin: "step", at: 0 }]);
-      const start = op.type === "insert_inline" ? op.offset : op.type === "add_mark" ? op.from : 0;
-      for (const copied of copiedBy.get(id) ?? []) told.push({ ...copied, from: copied.from + start });
     }
     this.tellCopied(told);
     for (let start = 0, end = 0; start < later.length; start = end) {
@@ -193,6 +217,62 @@ export class TextOrigin {
     return hasLast;
   }
 
+  /** Follows the ops of an undo or redo, each of which takes back the op of the step in `mirrors`, and says which copied text they put in or take out, and where what it is a copy of is after the last one. */
+  copiesAgain(ops: readonly Operation[], mirrors: readonly (number | undefined)[]): CopyAgain[] {
+    const copies = new Map<number, CopiedPiece[]>();
+    const originals = new Map<number, CopiedPiece[]>();
+    ops.forEach((op, i) => {
+      const note = (runs: Run[], blockId: BlockId): Run[] => {
+        this.eachCopied(runs, ({ of, at, isCopy }, offset, length) => {
+          // A copy can go with another line that it was joined to since.
+          if (isCopy || this.copies[of]!.isTakenOut) addTo(isCopy ? copies : originals, of, { op: i, blockId, offset, at, length });
+        });
+        return runs;
+      };
+      const taken = this.takenBy(op, null);
+      this.take(op, taken);
+      for (const { blockId, runs } of taken.values()) note([...runs], blockId);
+      this.put(op, (blockId, text) => note(this.arriving(blockId, text, mirrors[i], [], new Set()), blockId));
+    });
+    for (const [blockId, runs] of this.lines) {
+      this.eachCopied(runs, ({ of, at, isCopy }, offset, length) => {
+        if (!isCopy && !this.copies[of]!.isTakenOut) addTo(originals, of, { op: ops.length - 1, blockId, offset, at, length });
+      });
+    }
+    const again: CopyAgain[] = [];
+    for (const [of, pieces] of copies) {
+      const { isTakenOut } = this.copies[of]!;
+      const sources = (originals.get(of) ?? []).sort((a, b) => a.at - b.at);
+      const ranges = sources.map(({ at, length }): [number, number] => [at, at + length]);
+      for (const { op, blockId, offset, at, length } of pieces) {
+        for (let k = firstPast(ranges, at); k < ranges.length && ranges[k]![0] < at + length; k++) {
+          spendWork(1);
+          const source = sources[k]!;
+          const from = Math.max(at, source.at);
+          again.push({
+            of,
+            copy: { op, blockId, offset: offset + from - at },
+            struck: { op: source.op, blockId: source.blockId, offset: source.offset + from - source.at },
+            length: Math.min(at + length, source.at + source.length) - from,
+            ...(isTakenOut ? { isTakenOut } : { isInLine: true }),
+          });
+        }
+      }
+    }
+    return again;
+  }
+
+  /** Calls `visit` for each part of these runs that is text the step copied, or a copy of it. */
+  private eachCopied(runs: readonly Run[], visit: (copied: NonNullable<Run["copied"]>, offset: number, length: number) => void): void {
+    let offset = 0;
+    for (const run of runs) {
+      for (const { copied, length } of this.copiedIn(run, 0)) {
+        if (copied) visit(copied, offset, length);
+        offset += length;
+      }
+    }
+  }
+
   /** A removal without the last copies in its range, as removals from the end backwards. */
   withoutLastCopies(op: Extract<Operation, { type: "remove_inline" }>): Operation[] {
     const pieces: Operation[] = [];
@@ -283,7 +363,9 @@ export class TextOrigin {
   private arriving(blockId: BlockId, text: string, mirror: number | undefined, moved: readonly TakenText[], returned: ReadonlySet<BlockId>): Run[] {
     if (text === "") return [];
     spendWork(1 + (text.length >> 6));
-    const back = mirror === undefined ? undefined : this.taken.get(mirror)?.get(blockId);
+    // What is put back says what it was. A copy can go to the line that its own was joined to since.
+    const taken = mirror === undefined ? undefined : this.taken.get(mirror);
+    const back = taken?.get(blockId) ?? (this.copies.length > 0 && taken?.size === 1 ? [...taken.values()][0] : undefined);
     if (back?.text === text) return [{ length: text.length, origin: back, at: 0 }];
     // Sync tells of a paste, a join and their undo by putting text in one line and taking it out of
     // another, with what was typed there before or after it.
@@ -385,6 +467,12 @@ export class TextOrigin {
     }
     return isFound;
   }
+}
+
+function addTo<T>(lists: Map<number, T[]>, key: number, item: T): void {
+  const list = lists.get(key);
+  if (list) list.push(item);
+  else lists.set(key, [item]);
 }
 
 /** The first of these ranges, in order and apart from each other, that ends after `offset`. */
