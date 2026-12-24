@@ -1,7 +1,7 @@
 // Importing this module registers the elements for writing. Slides, version history and the review of suggestions stay out,
-// so a page without them has less to load; `@molat/elements` registers all of them.
+// so a page without them has less to load; `@molat/elements` registers all of them. The chart panel loads on the first Edit chart.
 import "./chart.ts";
-import "./chart-panel.ts";
+import "./chart-panel-on-demand.ts";
 import "./bubble-menu.ts";
 import "./editor.ts";
 import "./comment-panel.ts";
