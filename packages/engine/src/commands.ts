@@ -3227,6 +3227,29 @@ export function redo(state: EditorState, actor: Actor, options: ApplyOptions = {
 }
 
 /**
+ * The ops of a step that say of a suggested new block that it `holdsKept`, with those right before them that mark
+ * what is new in it (see `holdKept`), where that is still suggested. Undo doesn't take them back: someone else can
+ * have put a block in there that hasn't arrived here yet, and rejecting the suggestion must not
+ * remove what was there before (#1303).
+ */
+function holdingIn(draft: Draft, own: readonly ChainLink[], mode: "undo" | "redo"): ReadonlySet<Operation> {
+  const holding = new Set<Operation>();
+  if (mode === "redo") return holding;
+  let suggestion: string | null = null;
+  for (let i = own.length - 1; i >= 0; i--) {
+    const { op } = own[i]!.applied;
+    const isInsert = op.type === "set_block" && op.suggestion?.kind === "insert" && op.blockType === undefined && op.attrs === undefined;
+    if (isInsert && op.suggestion!.holdsKept) {
+      const now = peekBlock(view(draft), op.blockId)?.suggestion;
+      const isAdded = op.previous?.suggestion?.kind === "insert" && now?.holdsKept && now.suggestion === op.suggestion!.suggestion;
+      suggestion = isAdded ? now.suggestion : null;
+    } else if (!isInsert || op.previous?.suggestion !== undefined || op.suggestion!.suggestion !== suggestion) suggestion = null;
+    if (suggestion !== null) holding.add(op);
+  }
+  return holding;
+}
+
+/**
  * Undo or redo when nothing logged after the step touches its blocks (the usual case: undo right
  * after an edit, redo right after undo, others editing elsewhere). The inverses apply as they are,
  * last op first, in time linear in the step.
@@ -3245,8 +3268,9 @@ function replayUnmapped(
   draft.origin = "restore";
   const mirrors: (number | undefined)[] = [];
   const undone: ChainLink[] = [];
+  const holding = holdingIn(draft, own, mode);
   for (let i = own.length - 1; i >= 0; i--) {
-    const inverse = invertOperation(own[i]!.applied.op);
+    const inverse = holding.has(own[i]!.applied.op) ? ok([]) : invertOperation(own[i]!.applied.op);
     if (!inverse.ok) return conflict(inverse.error);
     for (const op of inverse.value) {
       const applied = addOperation(draft, op);
@@ -3623,9 +3647,10 @@ export function replayAroundLater(
   for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
   // Bounded like mapping, for steps that are long and edited many times since.
   const done = withReplayLimits(mirrored, REPLAY_WORK_LIMIT, (): Result<never> | "applied" | "unsupported" => {
+    const holding = holdingIn(draft, own, mode);
     for (let i = own.length - 1; i >= 0; i--) {
       const reverted = own[i]!.applied.op;
-      const inverse = invertOperation(reverted);
+      const inverse = holding.has(reverted) ? ok([]) : invertOperation(reverted);
       if (!inverse.ok) return conflict(inverse.error);
       // Where blocks go back next to one that stays takes counting it in: left to mapping. An
       // inserted block is taken out wherever it is.
@@ -4542,9 +4567,12 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const copies = copiesIn(own);
   // For blocks the step inserted that others added to: the text they came with, so that only it goes.
   const ownText = new Map<number, Rebase>();
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const holding = holdingIn(draft, own, mode);
   for (let k = step.end - 1; k >= step.start; k--) {
     const op = logEntry(history, k).applied.op;
-    const inverse = invertOperation(op);
+    const inverse = holding.has(op) ? ok([]) : invertOperation(op);
     if (!inverse.ok) return conflict(inverse.error);
     const rest = logRange(history, k + 1, step.end);
     pending.push(new Rebase(inverse.value, logEntry(history, k)).through(rest));
@@ -4554,8 +4582,6 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const selected = step.selection.kind === "text" ? [new PointRebase(step.selection.anchor), new PointRebase(step.selection.head)] : [];
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether([...pending, ...ownText.values()], selected, later);
-  const draft = startDraft(state, actor);
-  draft.origin = "restore";
   // Enter in a list moves the new line into an item of its own, with what followed it.
   const stayingIn = new Set<BlockId | null>(staying);
   const ownLines = new Set<BlockId>();
