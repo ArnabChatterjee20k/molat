@@ -1,6 +1,8 @@
 // An image in the middle of a text: it becomes a block at its place, and no words join (#1314).
-import { defaultSchemaSpec, type Block } from "@molat/engine";
+import { defaultSchemaSpec, type Attrs, type Block, type Doc, type Inline, type Mark } from "@molat/engine";
+import fc from "fast-check";
 import { describe, expect, test } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { createMarkdownStreamReader, fromHTML, fromMarkdown, toMarkdown } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
@@ -70,6 +72,93 @@ describe("an image in the middle of a text stays at its place, and no words join
 test("an image in a table cell is still there after the table is written and read again", () => {
   const blocks = read(`|a|\n|-|\n|One ${picture} two|`);
   expect(shown(read(toMarkdown({ blocks })))).toEqual(["a", "One", "[image]", "two"]);
+});
+
+describe("a table with images in its cells is written as a pipe table", () => {
+  const image = (id: string, attrs: Attrs = {}): Block => ({ id, type: "image", attrs: { src: "https://e.com/a.png", ...attrs } });
+  const text = (id: string, content: string | readonly Inline[]): Block => ({ id, type: "paragraph", content: typeof content === "string" ? [{ text: content }] : content });
+  /** A table with a header row, and one row with these blocks in its first cell and a word in its second. */
+  const tableWith = (cell: readonly Block[]): Doc => {
+    const row = (id: string, cells: readonly (readonly Block[])[], attrs?: Attrs): Block => ({ id, type: "table_row", ...(attrs ? { attrs } : {}), children: cells.map((children, c) => ({ id: `${id}${c}`, type: "table_cell", attrs: { column: `c${c}` }, children })) });
+    return { blocks: [{ id: "t", type: "table", children: [{ id: "c0", type: "table_column" }, { id: "c1", type: "table_column" }, row("h", [[text("h0p", "A")], [text("h1p", "B")]], { header: true }), row("r", [cell, [text("r1p", "z")]])] }] };
+  };
+  const withoutIds = (blocks: readonly Block[]): unknown => JSON.parse(JSON.stringify(blocks, (key, value: unknown) => (key === "id" || key === "column" ? undefined : value)));
+
+  const cells: readonly [string, readonly Block[]][] = [
+    ["only an image", [image("i")]],
+    ["two images", [image("i"), image("j")]],
+    ["text and an image", [text("p", "One"), image("i")]],
+    ["an image and text", [image("i"), text("p", "two")]],
+    ["an image between two texts", [text("p", "One"), image("i"), text("q", "two")]],
+    ["several of both", [image("i"), text("p", "One"), image("j"), image("k"), text("q", [{ text: "two", marks: [{ type: "bold" }] }, { text: " three" }]), image("l")]],
+    ["images with a size, a caption and a pipe in every part", [text("p", "a|b"), image("i", { width: 20, height: 10, caption: "c|d" }), image("j", { src: "https://e.com/a|b.png", alt: "e|f", title: "g|h" })]],
+    ["code and a line break inside the text", [text("p", [{ text: "x  ", marks: [{ type: "code" }] }]), image("i"), text("q", [{ text: "two" }, { type: "hard_break" }, { text: "three" }])]],
+    ["text that looks like Markdown", [text("p", "- # *a* ![x](y) !"), image("i"), text("q", "[z] `b` | \\")]],
+    ["more emphasis than a row can hold", [text("p", Array.from({ length: 800 }, (_, n): Inline => (n % 2 ? { text: "b", marks: [{ type: "bold" }] } : { text: "a" }))), image("i", { alt: "x" })]],
+    ["a suggestion on an image", [text("p", "One"), { ...image("i"), suggestion: { kind: "insert", suggestion: "s", author: { kind: "user", id: "ana" } } }]],
+  ];
+
+  test.each(cells)("%s", (_, cell) => {
+    const doc = tableWith(cell);
+    const written = toMarkdown(doc, { ids: true });
+    expect(written).not.toContain("<!-- block:");
+    expect(unwrap(fromMarkdown(written, defaultSchemaSpec, { keepReviewMarks: true }))).toEqual(doc);
+    const plain = toMarkdown(doc, { suggestions: "accepted" });
+    expect(plain).not.toContain("<!--");
+    expect(withoutIds(read(plain))).toEqual(withoutIds(unwrap(fromMarkdown(toMarkdown(doc, { ids: true, suggestions: "accepted" }), defaultSchemaSpec)).blocks));
+  });
+
+  test.each<[string, readonly Block[]]>([
+    ["two paragraphs in a row", [image("i"), text("p", "One"), text("q", "two")]],
+    ["an empty paragraph", [image("i"), text("p", [])]],
+    ["a space at the end of the text before an image", [text("p", "One "), image("i")]],
+    ["a line break before an image", [text("p", [{ text: "One" }, { type: "hard_break" }]), image("i")]],
+    ["a list", [image("i"), { id: "l", type: "bullet_list", children: [{ id: "li", type: "list_item", children: [text("p", "x")] }] }]],
+  ])("what a pipe table can't hold exactly keeps the comment form: %s", (_, cell) => {
+    const doc = tableWith(cell);
+    const written = toMarkdown(doc, { ids: true });
+    expect(written).toContain("<!-- block:table");
+    expect(unwrap(fromMarkdown(written, defaultSchemaSpec))).toEqual(doc);
+  });
+
+  test("random cells read back as they were", () => {
+    const words = fc.array(fc.constantFrom("a", " ", "|", "*", "_", "!", "[", "]", "(", ")", "`", "\\", "<", ">", "$", "&", "{", "}", "~", "#", "-", "\n", "http://e.com"), { minLength: 1, maxLength: 6 }).map((all) => all.join(""));
+    const marks = fc.constantFrom<readonly Mark[]>([], [{ type: "bold" }], [{ type: "code" }], [{ type: "link", attrs: { href: "https://e.com/|" } }]);
+    const paragraph = fc.array(fc.tuple(words, marks), { minLength: 1, maxLength: 3 }).map((runs) => (id: string) => text(id, runs.map(([run, own]) => (own.length ? { text: run, marks: own } : { text: run }))));
+    const picture = fc.record({ alt: fc.option(words, { nil: undefined }), title: fc.option(words, { nil: undefined }), width: fc.option(fc.integer({ min: 1, max: 99 }), { nil: undefined }) }).map(({ alt, title, width }) => (id: string) => image(id, { ...(alt ? { alt } : {}), ...(title ? { title } : {}), ...(width === undefined ? {} : { width }) }));
+    let pipeTables = 0;
+    fc.assert(
+      fc.property(fc.array(fc.oneof(paragraph, picture), { minLength: 1, maxLength: 4 }), (blocks) => {
+        const cell = blocks.map((block, n) => block(`x${n}`));
+        if (!cell.some(({ type }) => type === "image")) return;
+        const doc = tableWith(cell);
+        const written = toMarkdown(doc, { ids: true });
+        if (written.includes("<!-- block:")) return;
+        pipeTables++;
+        const again = unwrap(fromMarkdown(written, defaultSchemaSpec));
+        expect(again.blocks[0]!.children!.map(({ id }) => id)).toEqual(["c0", "c1", "h", "r"]);
+        // Text is compared by how it is written: a line break in a run reads as a break of its own.
+        expect(toMarkdown(again, { ids: true })).toBe(written);
+        expect(again.blocks[0]!.children![3]!.children![0]!.children!.map(({ id, attrs }) => [id, attrs])).toEqual(cell.map(({ id, attrs }) => [id, attrs]));
+      }),
+      { numRuns: propertyRuns() },
+    );
+    expect(pipeTables).toBeGreaterThan(propertyRuns() / 10);
+  });
+
+  test("a large table of images is written within budget", () => {
+    const row = (r: number): Block => ({ id: `r${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: Array.from({ length: 10 }, (_, c): Block => ({ id: `r${r}c${c}`, type: "table_cell", attrs: { column: `c${c}` }, children: [text(`r${r}c${c}p`, "One"), image(`r${r}c${c}i`)] })) });
+    const doc: Doc = { blocks: [{ id: "t", type: "table", children: [...Array.from({ length: 10 }, (_, c): Block => ({ id: `c${c}`, type: "table_column" })), ...Array.from({ length: 200 }, (_, r) => row(r))] }] };
+    const { ms, value } = timeFastest(() => toMarkdown(doc, { ids: true }));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value).not.toContain("<!-- block:");
+  });
+});
+
+test("of several id comments in a text with images, each names what it is after", () => {
+  const ids = (markdown: string): string[] => read(markdown).map(({ id }) => id);
+  expect(ids(`One <!-- b:x --> ${picture} <!-- b:y --> two <!-- b:z -->`)).toEqual(["x", "y", "z"]);
+  expect(ids(`${picture} <!-- b:y --> ${picture} <!-- b:z --> two`).slice(0, 2)).toEqual(["y", "z"]);
 });
 
 describe("words stay apart where something between them is left out", () => {
