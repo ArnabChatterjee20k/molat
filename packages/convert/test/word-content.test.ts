@@ -139,7 +139,7 @@ describe("text that stands beside a paragraph", () => {
   });
 });
 
-it("reads equations, form fields and readings above text as text", async () => {
+it("reads equations as math, and form fields and readings above text as text", async () => {
   const m = (name: string, inner: string) => `<m:${name}>${inner}</m:${name}>`;
   const t = (value: string) => m("r", m("t", value));
   const equation = m("oMath", m("sSup", m("e", t("x")) + m("sup", t("2"))) + t("=") + m("f", m("num", t("a+b")) + m("den", t("c"))) + t("+") + m("rad", m("deg", "") + m("e", t("y"))));
@@ -149,10 +149,10 @@ it("reads equations, form fields and readings above text as text", async () => {
     `<w:p>${field(`<w:checkBox><w:default w:val="1"/></w:checkBox>`)}${run(" yes ")}${field(`<w:checkBox><w:default w:val="0"/></w:checkBox>`)}${run(" no ")}${field(`<w:ddList><w:result w:val="1"/><w:listEntry w:val="Red"/><w:listEntry w:val="Blue"/></w:ddList>`)}</w:p>` +
     `<w:p><w:r><w:ruby><w:rt>${run("かんじ")}</w:rt><w:rubyBase>${run("漢字")}</w:rubyBase></w:ruby></w:r></w:p>`;
   const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
-  expect(linesOf(await importDocx(buildDocx({ body, namespaces })))).toEqual(["paragraph So x^2=(a+b)/c+√(y)", "paragraph x^2=(a+b)/c+√(y)", "paragraph ☒ yes ☐ no Blue", "paragraph 漢字(かんじ)"]);
+  expect(linesOf(await importDocx(buildDocx({ body, namespaces })))).toEqual(["paragraph So <math>", "math_block", "paragraph ☒ yes ☐ no Blue", "paragraph 漢字(かんじ)"]);
 });
 
-describe("equations", () => {
+describe("equations kept as text", () => {
   const m = (name: string, inner: string) => `<m:${name}>${inner}</m:${name}>`;
   const t = (value: string) => m("r", m("t", value));
   const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
@@ -162,9 +162,12 @@ describe("equations", () => {
   const tracked = async (equation: string) => (await contentOf(equation)).map((inline) => `${(inline.marks ?? []).map(({ type }) => (type === "insertion" ? "+" : "-")).join("")}${"text" in inline ? inline.text : "?"}`);
 
   it("keeps the rows of an array apart and reads limits as an index", async () => {
-    expect(await contentOf(m("eqArr", m("e", t("x=1")) + m("e", t("y=2"))))).toEqual([text("x=1; y=2")]);
-    expect(await contentOf(m("func", m("fName", m("limLow", m("e", t("lim")) + m("lim", t("n→0")))) + m("e", t("f"))))).toEqual([text("lim_(n→0) f")]);
-    expect(await contentOf(m("limUpp", m("e", t("x")) + m("lim", t("n"))))).toEqual([text("x^n")]);
+    // TeX Molat can't draw keeps an equation as text.
+    const tooLong = t("+".repeat(10_001));
+    const lineOf = async (equation: string) => (await contentOf(equation + tooLong)).map((inline) => ("text" in inline ? inline.text.replace(/\++$/, "") : "?"));
+    expect(await lineOf(m("eqArr", m("e", t("x=1")) + m("e", t("y=2"))))).toEqual(["x=1; y=2"]);
+    expect(await lineOf(m("func", m("fName", m("limLow", m("e", t("lim")) + m("lim", t("n→0")))) + m("e", t("f"))))).toEqual(["lim_(n→0) f"]);
+    expect(await lineOf(m("limUpp", m("e", t("x")) + m("lim", t("n"))))).toEqual(["x^n"]);
   });
 
   it("keeps the changes tracked in an equation, those to a whole fraction too", async () => {
