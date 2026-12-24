@@ -104,6 +104,7 @@ import {
 import {
   checkReviewedTextEdit,
   directCommands,
+  isStruck,
   endRangeDeletion,
   fitItems,
   addLinesAfter,
@@ -1338,7 +1339,42 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", i
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
+  const isSeveralLines = lineOf(d, from.blockId) !== lineOf(d, to.blockId);
   deleteRange(d, from, to, isExplicit, removesUnknown);
+  if (isExplicit && isSeveralLines) startOver(d);
+}
+
+/** The text block that starts the line `id` is in: another one only while it is suggested to join that. */
+function lineOf(d: Draft, id: BlockId): BlockId {
+  return d.suggest ? joinHost(view(d), block(d, id))?.id ?? id : id;
+}
+
+/**
+ * When deleting several lines left nothing but an empty one, makes that a plain one: what is written next is no title.
+ * The block stays the same one, so what someone else types in it stays too.
+ */
+function startOver(d: Draft): void {
+  const line = onlyEmptyLine(d);
+  const blockType = d.state.schema.defaultBlock;
+  if (!line || (line.type === blockType && !line.attrs)) return;
+  // Someone else's suggestion about the line comes first, and so does formatting that a rejection couldn't bring back.
+  if (d.suggest && ((line.suggestion && !isOwnSuggestion(line.suggestion, d.suggest.actor)) || !fitsType(d, line.content!, specOf(d, blockType)!))) return;
+  step(d, { type: "set_block", blockId: line.id, blockType, attrs: {} });
+}
+
+/**
+ * The line that is all there is in the document, when that is empty; suggested deletions count as done. None when it is in
+ * a list or a quote: it can't be suggested to leave that together with the deletion, and accepting has to give what deleting does.
+ */
+function onlyEmptyLine(d: Draft): Block | null {
+  let line: Block | null = null;
+  for (const next of view(d).doc.blocks) {
+    if (d.suggest && isGone(next)) continue;
+    if (specOf(d, next.type)?.kind !== "text" || (line !== null && !(d.suggest && next.suggestion?.kind === "join"))) return null;
+    if (d.suggest ? !next.content!.every(isStruck) : next.content!.length > 0) return null;
+    line ??= next;
+  }
+  return line;
 }
 
 /**
@@ -3458,6 +3494,13 @@ function replayThrough(
   };
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
   if (linear && (!linear.ok || keepsOrder(linear.value, true))) return linear;
+
+  // Mapping takes several times as long as finding out that nothing the step typed or marked is left (#1287).
+  // A line that it put in can still be there, empty.
+  if (path === "auto" && own.every(({ applied: { op } }) => op.type === "insert_inline" || op.type === "add_mark" || op.type === "remove_mark")) {
+    const gone = allGone(state.doc, own, later);
+    if (gone.details?.isNothingLeft === true) return conflict(gone);
+  }
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
