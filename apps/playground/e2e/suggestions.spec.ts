@@ -585,3 +585,28 @@ test("Enter in text that Delete joined from the next list item starts a new item
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(items).toEqual(["milk", "bread"]);
 });
+
+test("Backspace right after Enter in joined text takes the new item out of the list", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const item = (id: string, text: string) => ({ id: `item-${id}`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text }] }] });
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: editor.doc.blocks.length, block: { id: "chores", type: "bullet_list", children: [item("milk", "milk"), item("bread", "bread")] } }], actor: { kind: "user", id: "ben" }, addToHistory: false });
+  });
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await surface.locator('[data-block-id="milk"]').click();
+  for (const key of ["End", "Delete", "Enter", "Backspace"]) await page.keyboard.press(key);
+  await page.keyboard.type("X");
+
+  const last = () => page.evaluate(() => {
+    const { type, content } = window.molatSuggestions.controller.doc.blocks.at(-1)!;
+    return [type, content?.map((inline) => ("text" in inline ? inline.text : "")).join("")];
+  });
+  await expect.poll(last).toEqual(["paragraph", "Xbread"]);
+  // What was typed, the Backspace, the Enter and the Delete.
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => page.evaluate(() => {
+    const list = window.molatSuggestions.controller.doc.blocks.at(-1)!;
+    return [list.id, ...list.children!.map(({ children }) => children![0]!.content)];
+  })).toEqual(["chores", [{ text: "milk" }], [{ text: "bread" }]]);
+});

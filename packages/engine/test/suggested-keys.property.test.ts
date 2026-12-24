@@ -113,6 +113,8 @@ describe("Enter in text joined while suggesting", () => {
     "in the middle of the joined text, then typing": [1, "splitBlock", "insertText"],
     "at the end of the joined text, then typing": [2, "splitBlock", "insertText"],
     "twice": ["splitBlock", "splitBlock"],
+    "at the join, then Backspace": ["splitBlock", "deleteBackward"],
+    "in the middle of the joined text, then Backspace": [1, "splitBlock", "deleteBackward"],
   };
   /** Joins line b to line a, by Backspace or Delete, then presses the keys. A number puts the caret that far into what was line b. */
   const joinThen = (doc: Doc, join: Key, keys: readonly (Key | number)[], isSuggesting: boolean) => {
@@ -140,6 +142,22 @@ describe("Enter in text joined while suggesting", () => {
     expect(validateDoc(suggested, defaultSchema).ok).toBe(true);
     expect(render(resolve(suggested, "acceptSuggestions"))).toBe(render(joinThen(doc, join, keySets[keys]!, false).doc));
     expect(resolve(suggested, "rejectSuggestions")).toEqual(doc);
+    while (editor.run("undo").ok);
+    expect(editor.doc).toEqual(doc);
+  });
+
+  it("an empty item takes in the text joined to it, with the caret before that text", () => {
+    const { doc } = createEditor({ doc: { blocks: [list("l", item("i", line("z", "ab")), item("j", line("a", "")), item("k", line("b", "fgh")))] } });
+    const press = (isSuggesting: boolean) => {
+      const caret = { blockId: "a", offset: 0 };
+      const editor = createEditor({ doc, selection: { kind: "text", anchor: caret, head: caret }, actor: user, now: () => 0 });
+      editor.run("setSuggesting", { on: isSuggesting });
+      for (const key of ["deleteForward", "deleteBackward", "deleteForward"] as const) expect(editor.run(key).ok, key).toBe(true);
+      return editor;
+    };
+    const editor = press(true);
+    expect(render(resolve(editor.doc, "acceptSuggestions"))).toBe(render(press(false).doc));
+    expect(resolve(editor.doc, "rejectSuggestions")).toEqual(doc);
     while (editor.run("undo").ok);
     expect(editor.doc).toEqual(doc);
   });

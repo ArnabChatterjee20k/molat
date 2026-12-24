@@ -33,3 +33,22 @@ it.each<[string, Block[]]>([
     expect(linesOf(ann)).toEqual(lines);
   }
 });
+
+it("keeps what someone types in the joined text while Backspace takes the new item out of the list", () => {
+  for (const [verdict, lines] of [["acceptSuggestions", ["abZ", "cd"]], ["rejectSuggestions", ["ab", "cdZ"]]] as const) {
+    const pair = new Pair([list(line("a", "ab"), line("b", "cd"))]);
+    const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+    run(ann, "setSuggesting", { on: true });
+    run(ann, "deleteForward", undefined, { blockId: "a", offset: 2 });
+    run(ann, "splitBlock");
+    pair.settle();
+    run(ann, "deleteBackward");
+    run(ben, "insertText", { text: "Z" }, { blockId: "b", offset: 2 });
+    pair.settle();
+    const suggestions = [...new Set([...findSuggestions(ben.doc).map(({ id }) => id), ...findBlockSuggestions(ben.doc).map(({ suggestion }) => suggestion)])];
+    run(ben, verdict, { suggestions });
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(linesOf(ann)).toEqual(lines);
+  }
+});

@@ -1426,7 +1426,8 @@ function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
 
 /** The items of a list; while suggesting, those that are still there once the changes suggested are accepted. */
 function itemsOf(d: Draft, listId: BlockId): BlockId[] {
-  return keptChildren(d, block(d, listId)).map((item) => item.id);
+  const items = keptChildren(d, block(d, listId));
+  return (d.suggest?.leavesTakenIn ? items.filter((item) => !isStayingBehind(item)) : items).map((item) => item.id);
 }
 
 /**
@@ -1740,8 +1741,20 @@ function enterInJoined(d: Draft, start: Point): Point {
   const isApart = at > 0 && (parentOf(d, host.id) !== parentId || (specOf(d, target.type)?.code === true && !specOf(d, host.type)?.code));
   const isAtStart = at > 0 && skipDeletedText(target.content!, point.offset, -1) === 0;
   const movesAlong = isItem(d, parentId) && run.slice(isAtStart ? at : at + 1).some(({ id }) => parentOf(d, id) === parentId);
-  // What someone else suggested, or content this schema doesn't know, stays where it is.
-  if ((!isApart && !movesAlong) || joining.some((line) => !isOwnSuggestion(line.suggestion!, d.suggest!.actor) || holdsOthersInsertion(line, d.suggest!.actor) || hasUnknownAtom(d, line))) return point;
+  if ((!isApart && !movesAlong) || !canTakeIn(d, joining)) return point;
+  return takeInJoined(d, run, point);
+}
+
+/** Whether text suggested to join a line can be put in it as new text: not what someone else suggested, or content this schema doesn't know. */
+function canTakeIn(d: Draft, joining: readonly Block[]): boolean {
+  const { actor } = d.suggest!;
+  return joining.every((line) => isOwnSuggestion(line.suggestion!, actor) && !holdsOthersInsertion(line, actor) && !hasUnknownAtom(d, line));
+}
+
+/** Strikes the text of the lines suggested to join the first of `run`, and puts it in that one as new text. Returns where `point` is then. */
+function takeInJoined(d: Draft, run: readonly Block[], point: Point): Point {
+  const [host, ...joining] = run as [Block, ...Block[]];
+  const at = run.findIndex(({ id }) => id === point.blockId);
   const textIn = (blocks: readonly Block[]) => blocks.flatMap(({ content }) => content!);
   const joinable = (content: readonly Inline[]) => fitContent(d, copiedTail(d, content), specOf(d, host.type), true, true);
   const caret = contentLength(textIn(run.slice(1, at))) + point.offset;
@@ -1847,6 +1860,19 @@ function joinBackwardCommand(d: Draft): void {
   if (isFirst && isItem(d, place.parentId)) {
     const above = joinsWithTick(d, id, place.parentId!);
     if (above !== null) return setCaret(d, joinText(d, id, above));
+    if (d.suggest) {
+      // Text that is suggested to join this line from another item leaves the list with it.
+      const run = joinedRun(view(d), block(d, id));
+      if (run[0]!.id === id && run.slice(1).some((line) => parentOf(d, line.id) !== place.parentId) && canTakeIn(d, run.slice(1))) {
+        setCaret(d, takeInJoined(d, run, point));
+        d.suggest.leavesTakenIn = true;
+        try {
+          return liftItem(d, place.parentId!);
+        } finally {
+          delete d.suggest.leavesTakenIn;
+        }
+      }
+    }
     return liftItem(d, place.parentId!);
   }
   if (before >= 0) {
@@ -1929,8 +1955,16 @@ function toggleTitled(d: Draft, id: BlockId, within: BlockId): BlockId | null {
   return outermost;
 }
 
-/** Whether a line stays in its item when Enter moves what follows the caret to a new one: nothing of it is left to move. */
-const isStayingBehind = (found: Block): boolean => isGone(found) || (found.suggestion?.kind === "join" && found.content!.every(isStruck));
+/** Whether nothing of a block is left to move: it is gone, or all in it is text that is in the line it joins already. */
+function isStayingBehind(found: Block): boolean {
+  const stack = [found];
+  for (let current = stack.pop(); current; current = stack.pop()) {
+    if (isGone(current)) continue;
+    if (current.children?.length) for (const child of current.children) stack.push(child);
+    else if (current.suggestion?.kind !== "join" || !current.content?.every(isStruck)) return false;
+  }
+  return true;
+}
 
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
