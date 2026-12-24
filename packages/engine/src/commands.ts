@@ -1120,7 +1120,7 @@ function isExactlyUnknownAtom(d: Draft, from: Point, to: Point): boolean {
  * range, before any atom kept there. `isExplicit` is Backspace, Delete or deleteSelection: a range
  * that is exactly one unknown atom is removed then; typing, Enter and inserts leave it.
  */
-function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, removesUnknown = false): void {
+export function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, removesUnknown = false): void {
   const removes = removesUnknown && !d.suggest;
   const removeInline = (blockId: BlockId, offset: number, length: number): void => {
     if (removes) step(d, { type: "remove_inline", blockId, offset, length });
