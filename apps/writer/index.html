@@ -97,7 +97,97 @@
       #skill-preview .row { display: flex; gap: 8px; }
       .skills-popover .row { display: flex; flex-wrap: wrap; gap: 8px; }
       #remove-partial { margin-top: 4px; align-self: flex-start; }
+      /* Until main.ts has run: nothing that needs the text shows, and why there is none shows once it takes a moment. */
+      html:not([data-ready]) :is(.command-bar, #start-over, #model-badge, aside section) { display: none; }
+      html[data-ready] #loading { display: none; }
+      #loading { margin: 24px 0; color: var(--page-muted); animation: show-loading 200ms 400ms ease-out both; }
+      @keyframes show-loading { from { opacity: 0; } }
     </style>
+    <script>
+      // On a slow connection this page is there long before its script. The last button pressed meanwhile is kept, and
+      // main.ts presses it once it can do its work. Doing something else since takes it back.
+      window.earlyPresses = new Set();
+      (() => {
+        const page = document.documentElement;
+        const presses = window.earlyPresses;
+        let isSlow = false;
+        let hasFailed = false;
+        // Where the person was at the last kept press.
+        let focused = null;
+        let scrolledTo = 0;
+        const tell = () => {
+          const line = document.getElementById("loading");
+          const text = hasFailed
+            ? "The editor couldn't be loaded. Check your connection, then reload the page."
+            : `${isSlow ? "Still loading" : "Loading"} the editor…${presses.size > 0 ? " What you pressed starts as soon as it is here." : ""}`;
+          if (line && line.textContent !== text) line.textContent = text;
+        };
+        /** Forgets what was pressed. The key stays in use for a draft asked for after it, unless `isAll`. */
+        const takeBack = (isAll) => {
+          for (const id of [...presses]) if (isAll || id !== "key-use") presses.delete(id);
+        };
+        /** Shows the fields of the chosen start, as main.ts does later. Returns whether others were shown until now. */
+        const showStart = () => {
+          const start = document.querySelector('input[name="start-from"]:checked')?.value ?? "brief";
+          let isChanged = false;
+          for (const part of document.querySelectorAll("[data-start]")) {
+            const isHidden = !part.dataset.start.split(" ").includes(start);
+            if (part.hidden !== isHidden) isChanged = true;
+            part.hidden = isHidden;
+          }
+          return isChanged;
+        };
+        const whileLoading = (type, listener) =>
+          window.addEventListener(type, (event) => {
+            if (page.hasAttribute("data-ready")) return;
+            listener(event);
+            tell();
+          }, true);
+        const keep = (event, id) => {
+          // The key form's own submit would load the page anew.
+          event.preventDefault();
+          takeBack(id.startsWith("key-"));
+          // A draft is made from the field the person saw.
+          if (hasFailed || (id === "draft" && showStart())) return;
+          presses.add(id);
+          focused = document.activeElement;
+          scrolledTo = window.scrollY;
+        };
+        whileLoading("click", (event) => {
+          const button = event.target.closest("#try-it, #draft, #add-key, #key-use, #key-remove");
+          if (button) keep(event, button.id);
+          else takeBack(false);
+        });
+        // Carried out later, a press could move someone who went on from where they are now. Coming back to the window isn't going on.
+        whileLoading("focusin", (event) => {
+          if (event.target !== focused) takeBack(false);
+        });
+        // The browser itself can move the page a little while it loads.
+        whileLoading("scroll", () => {
+          if (Math.abs(window.scrollY - scrolledTo) > 10) takeBack(false);
+        });
+        whileLoading("keydown", (event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && ["brief", "outline"].includes(event.target.id)) keep(event, "draft");
+        });
+        // Typing, and choosing what to start from.
+        whileLoading("input", (event) => {
+          takeBack(event.target.closest("#key-form") !== null);
+          if (event.target.name === "start-from") showStart();
+        });
+        // The browser may bring back an earlier choice.
+        whileLoading("readystatechange", showStart);
+        whileLoading("error", (event) => {
+          // Not one that a browser extension added.
+          if (!(event.target instanceof HTMLScriptElement) || event.target.type !== "module") return;
+          hasFailed = true;
+          takeBack(true);
+        });
+        setTimeout(() => {
+          isSlow = true;
+          if (!page.hasAttribute("data-ready")) tell();
+        }, 10_000);
+      })();
+    </script>
   </head>
   <body>
     <header>
@@ -107,11 +197,11 @@
       <details class="model">
         <summary>Model</summary>
         <form id="key-form" autocomplete="off">
-          <label>Provider <select id="provider"></select></label>
+          <label>Provider <select id="provider"><option>anthropic</option><option>openai</option><option>gemini</option></select></label>
           <label>Model (optional) <input id="model-name" type="text" autocomplete="off" spellcheck="false" /></label>
           <label>API key <input id="key" type="password" autocomplete="off" spellcheck="false" data-1p-ignore /></label>
           <div class="row">
-            <button type="submit" class="molat-button">Use key</button>
+            <button type="submit" class="molat-button" id="key-use">Use key</button>
             <button type="button" class="molat-button" id="key-remove">Remove</button>
           </div>
           <span id="key-state">No key: the demo model answers.</span>
@@ -148,7 +238,7 @@
 - How to turn it on</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
         </div>
-        <p class="demo-note" id="demo-note">The demo model always writes the same sample about offline sync, whatever the brief. <button type="button" id="add-key">Add a key</button> for text from your own.</p>
+        <p class="demo-note" id="demo-note" data-start="brief">The demo model always writes the same sample about offline sync, whatever the brief. <button type="button" id="add-key">Add a key</button> for text from your own.</p>
         <div class="open-document" data-start="document" hidden>
           <button type="button" class="molat-button primary" id="open-document">Choose a file…</button>
           <input type="file" id="document-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
@@ -161,6 +251,7 @@
         <molat-toolbar id="toolbar" aria-label="Formatting"></molat-toolbar>
         <molat-find-bar id="find-bar"></molat-find-bar>
         <div class="document">
+          <p id="loading" role="status">Loading the editor…</p>
           <molat-editor id="editor" aria-label="Document"></molat-editor>
           <molat-slash-menu id="slash-menu" surface="editor"></molat-slash-menu>
           <molat-table-menu id="table-menu"></molat-table-menu>

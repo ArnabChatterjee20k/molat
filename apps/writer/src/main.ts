@@ -25,10 +25,12 @@ import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
 import { createUnfinishedSuggestions } from "./unfinished-suggestions.ts";
-import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
+import { collectAnswer, createProviderModel, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
   interface Window {
+    /** The ids of the buttons pressed before this script ran and not taken back since, in order. index.html keeps them. */
+    earlyPresses: Set<string>;
     /** The editor and what happened to it, for e2e tests and poking in the console. */
     molatWriter: {
       controller: Editor;
@@ -188,7 +190,6 @@ function demoNote(task: BlocksTask, model: WriterModel): string {
   return task.kind === "draft" ? ` The demo model always writes this sample.${next}` : ` The demo model always adds this sample text.${next}`;
 }
 
-for (const choice of providerChoices) providerField.append(new Option(choice, choice));
 byId<HTMLFormElement>("key-form").addEventListener("submit", (event) => {
   event.preventDefault();
   apiKey = keyField.value.trim();
@@ -833,3 +834,8 @@ window.molatWriter = {
   useModel: (model) => void (testModel = model),
   skills,
 };
+
+// The page can be used from here on. What was pressed before it could is pressed now, in that order (see index.html).
+document.documentElement.toggleAttribute("data-ready", true);
+for (const id of window.earlyPresses) byId(id).click();
+window.earlyPresses.clear();
