@@ -4713,8 +4713,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const takenOut = new Set<string>();
   const moved = movedBy(own);
   const undone: ChainLink[] = [];
+  let textsPutIn: Set<string> | null = null;
+  const putInText = () => (textsPutIn ??= new Set(own.flatMap(({ applied: { op } }) => [...textsIn(op).values()])));
   // Whether a text the step moved was in a block that was removed: others can have joined it to a line there (#826).
-  const wentAlong = (text: string) => text !== "" && own.some(({ applied: { op } }) => [...textsIn(op).values()].includes(text)) && undone.some(({ applied: { op } }) => {
+  const wentAlong = (text: string) => text !== "" && putInText().has(text) && undone.some(({ applied: { op } }) => {
     if (op.type !== "remove_block" || !op.removed) return false;
     const removed = [...leavesOf([op.removed.block])].map(({ content }) => contentText(content ?? []));
     spendWork(1 + removed.length + (text.length >> 6));
