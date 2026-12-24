@@ -33,6 +33,20 @@ describe("adoptSteps", () => {
     expect(text(editor)).toBe("yxc.");
   });
 
+  it("leaves out what was typed before the agent's first edit, and takes along what the agent took out itself", () => {
+    const editor = setup();
+    const since = editor.state.history.length;
+    type(editor, "a", ann);
+    type(editor, "x", agent);
+    editor.apply({ ops: [{ type: "remove_inline", blockId: "p", offset: 0, length: 1 }], actor: agent, addToHistory: false });
+    type(editor, "y", agent);
+    expect(editor.adoptSteps(agent, since)).toBe(true);
+    for (const [command, expected] of [["undo", "a."], ["undo", "."], ["redo", "a."], ["redo", "ya."]] as const) {
+      editor.run(command);
+      expect(text(editor)).toBe(expected);
+    }
+  });
+
   it("changes nothing when there is nothing to take, someone else edited, or it was the editor's own actor", () => {
     const editor = setup();
     expect(editor.adoptSteps(agent, 0)).toBe(false);

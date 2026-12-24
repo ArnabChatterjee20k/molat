@@ -52,7 +52,7 @@ export interface Editor extends EditorController {
   /**
    * Makes what `from` did since the history was `since` long (`state.history.length`) one undo step of this editor's own
    * actor: for a change the person asked an agent for, once it is finished. The edits stay `from`'s. Returns false, and
-   * changes nothing, when anyone else edited in between.
+   * changes nothing, when there is none or anyone else edited after its first step.
    */
   adoptSteps(from: Actor, since: number): boolean;
   /**
