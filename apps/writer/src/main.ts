@@ -1,7 +1,7 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatSlashMenu, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, findBlockSuggestions, findSuggestions, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
@@ -74,6 +74,7 @@ byId<MolatToolbar>("toolbar").controller = editor;
 byId<MolatFindBar>("find-bar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
+byId<MolatSlashMenu>("slash-menu").controller = editor;
 byId<MolatBlockMenu>("block-menu").controller = editor;
 byId<MolatMathPopover>("math-popover").controller = editor;
 const panel = byId<MolatSuggestionsPanel>("panel");
@@ -215,6 +216,8 @@ interface ActiveRun {
   readonly usesStatus: boolean;
 }
 let active: ActiveRun | null = null;
+/** How much had been edited when the run began. */
+let editsBefore = 0;
 /** Whether another document took the place of the one the run was writing in: the status line is about that, not about the run. */
 let isDocumentReplaced = false;
 const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
@@ -285,6 +288,7 @@ function watchForLeaving(): () => boolean {
 function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = null): void {
   active = run;
   writer = by;
+  editsBefore = editor.state.history.length;
   showAgentCaret(place);
   partialSession = null;
   removePartialButton.hidden = true;
@@ -296,6 +300,8 @@ function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = n
 
 /** `about`: the suggestions the message asks to accept or reject. */
 function end(message: string, about: readonly string[] = []): void {
+  // One undo of the person takes back every suggestion of the run, unless someone edited while the agent wrote.
+  if (writer && about.length > 0) editor.adoptSteps(writer, editsBefore);
   active = null;
   writer = null;
   showAgentCaret(null);

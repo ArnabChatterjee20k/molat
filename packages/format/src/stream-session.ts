@@ -504,8 +504,9 @@ class Session implements StreamSession {
     }
     const ops: Operation[] = this.blockIds.filter((id) => this.#inserted.isUntouched(controller.doc, id)).map((blockId) => ({ type: "remove_block", blockId }));
     if (ops.length === 0) return ok();
-    // What was suggested must not come back through the person's undo, so the removal is not a history step.
-    const removed = this.#applyOwn({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), keepsLateText: true, ...(this.#hasSuggested ? { addToHistory: false } : {}) });
+    // What was suggested must not come back through the person's undo, so the removal is not a history step,
+    // and is by whoever suggested it.
+    const removed = this.#applyOwn({ ops, actor: this.#actorFor(this.#hasSuggested || (this.#writer === undefined && controller.isActive("suggesting"))), keepsLateText: true, ...(this.#hasSuggested ? { addToHistory: false } : {}) });
     return removed.ok ? ok() : removed;
   }
 }

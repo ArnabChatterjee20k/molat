@@ -34,9 +34,110 @@ test("Change tone suggests the selected words in that tone, as the agent, and ty
   await expect(surface(page)).toBeFocused();
   const last = await page.evaluate(() => window.molatWriter.changes.filter((change) => change.docChanged).at(-1)!.actor);
   expect(last).toMatchObject({ kind: "agent", id: "molat-writer" });
-  // Undo takes back what the person typed and leaves the suggestion.
-  await page.keyboard.press("Control+z");
-  await expect(notes(page).locator("ins")).toHaveText("Please note that merged later.");
+});
+
+for (const [name, run] of [
+  ["Shorten", (page: Page) => page.getByRole("button", { name: "Shorten" }).click()],
+  ["Expand", (page: Page) => page.getByRole("button", { name: "Expand" }).click()],
+  ["Turn into a table", async (page: Page) => {
+    await page.getByRole("button", { name: "Turn into" }).click();
+    await page.getByRole("menuitem", { name: "Table" }).click();
+  }],
+] as const) {
+  test(`undo right after ${name} takes the suggestion away, the next undo the typing, and redo brings both back`, async ({ page }) => {
+    await writeNotes(page);
+    await run(page);
+    await waitUntilIdle(page);
+    const listed = page.locator("#panel li[data-suggestion]");
+    await expect(listed.first()).toBeVisible();
+    const suggested = await surface(page).innerText();
+    await surface(page).focus();
+    await page.keyboard.press("Control+z");
+    await expect(listed).toHaveCount(0);
+    await expect(surface(page).locator("ins, del")).toHaveCount(0);
+    await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
+    await page.keyboard.press("Control+z");
+    await expect(notes(page)).toHaveText("My notes:");
+    await page.keyboard.press("Control+Shift+z");
+    await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
+    await page.keyboard.press("Control+Shift+z");
+    await expect(listed.first()).toBeVisible();
+    await expect.poll(() => surface(page).innerText()).toBe(suggested);
+  });
+}
+
+test("undo and redo go through typing, a suggestion and accepting it, each in its turn", async ({ page }) => {
+  await writeNotes(page);
+  const texts = [await notes(page).innerText()];
+  await page.getByRole("button", { name: "Shorten" }).click();
+  await waitUntilIdle(page);
+  texts.push(await notes(page).innerText());
+  await page.locator("#panel").getByRole("button", { name: "Accept", exact: true }).first().click();
+  await expect(surface(page).locator("ins, del")).toHaveCount(0);
+  texts.push(await notes(page).innerText());
+  await surface(page).focus();
+  for (const [key, at] of [["Control+z", 1], ["Control+z", 0], ["Control+Shift+z", 1], ["Control+Shift+z", 2]] as const) {
+    await page.keyboard.press(key);
+    await expect.poll(() => notes(page).innerText()).toBe(texts[at]);
+  }
+});
+
+for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: false, count: 3 }, { name: "Shorten", isCancelled: false, count: 2 }, { name: "Expand", isCancelled: false, count: 3 }, { name: "Rewrite", isCancelled: true, count: 1 }, { name: "Expand", isCancelled: true, count: 1 }]) {
+  test(`one undo takes back all that ${name} suggested in three paragraphs${isCancelled ? ", also when it was cancelled on the way" : ""}`, async ({ page }) => {
+    await writeNotes(page);
+    for (const text of ["Second one. And more.", "Short."]) {
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(text);
+    }
+    if (isCancelled) {
+      await page.evaluate(() => {
+        let runs = 0;
+        window.molatWriter.useModel({
+          name: "slow-second",
+          isDemo: false,
+          async *run(_task, signal) {
+            yield "New words\n\n";
+            if (++runs === 2) await new Promise<void>((done) => signal?.addEventListener("abort", () => done(), { once: true }));
+          },
+        });
+      });
+    }
+    const suggested = () => page.evaluate(() => JSON.stringify(window.molatWriter.controller.doc).match(/"suggestion":"[^"]+"/g)?.filter((id, at, all) => all.indexOf(id) === at).length ?? 0);
+    const before = await surface(page).innerText();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.getByRole("button", { name, exact: true }).click();
+    if (isCancelled) {
+      await expect(status(page)).toContainText("(2 of 3)");
+      // The half-written one is there and has to go.
+      await expect(surface(page).getByText("New words")).toHaveCount(2);
+      await page.locator(name === "Expand" ? ".molat-stream-status-cancel" : "#cancel").click();
+    }
+    await waitUntilIdle(page);
+    expect(await suggested()).toBe(count);
+    const after = await surface(page).innerText();
+    await surface(page).focus();
+    await page.keyboard.press("Control+z");
+    await expect.poll(suggested).toBe(0);
+    await expect.poll(() => surface(page).innerText()).toBe(before);
+    // The line asked to accept or reject what is gone now.
+    await expect(status(page)).toHaveText("");
+    await page.keyboard.press("Control+Shift+z");
+    await expect.poll(suggested).toBe(count);
+    await expect.poll(() => surface(page).innerText()).toBe(after);
+  });
+}
+
+test("the toolbar's Undo takes away a suggestion that is the only thing to undo", async ({ page }) => {
+  const undo = page.locator("#toolbar").getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeDisabled();
+  await notes(page).click();
+  await page.getByRole("button", { name: "Rewrite", exact: true }).click();
+  await waitUntilIdle(page);
+  await undo.click();
+  await expect(surface(page).locator("ins, del")).toHaveCount(0);
+  await expect(undo).toBeDisabled();
+  await page.locator("#toolbar").getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(surface(page).locator("del")).toHaveCount(1);
 });
 
 test("Turn into a list, from the keyboard: the button keeps the focus, and accepting puts the list in place of the paragraph", async ({ page }) => {
