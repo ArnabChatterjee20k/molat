@@ -245,7 +245,7 @@ function whyLost(lost: readonly string[], ydoc: Y.Doc): string {
       } else if (name !== undefined && !ydoc.getMap("blocks").has(name)) for (const word of insert.match(/\w+;/g) ?? []) inCopyOfGoneLine.add(word);
     }
   }
-  return lost.some((word) => inCopyOfGoneLine.has(word))
+  return lost.every((word) => inCopyOfGoneLine.has(word))
     ? "known, see #1067: a join copied a line that was apart, while someone else split that line and removed its first part. Probably not from your change, unless it touches joins"
     : "not the loss that #1067 describes";
 }
