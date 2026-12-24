@@ -285,7 +285,7 @@ test("a Draft that fails partway can be removed with one button", async ({ page 
   await remove.click();
   await expect(surface.locator("h2")).toHaveCount(0);
   await expect(remove).toBeHidden();
-  await expect(page.locator("#status")).toHaveText("Removed what the agent wrote.");
+  await expect(page.locator("#status")).toHaveText("Removed what the agent wrote. Undo brings it back.");
   await expect(surface.locator('[data-block-id="notes"]')).toHaveText("My notes:");
 });
 
