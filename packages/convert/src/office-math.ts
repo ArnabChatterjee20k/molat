@@ -1,0 +1,263 @@
+// Formulas as Office math (OMML), which Word and PowerPoint show as equations that can be edited. Loaded only for a
+// document that has math; docx/equation-tex.ts reads it back.
+import { functions, maxDrawnMath, readTex, type MathNode } from "@molat/engine/math";
+import { el, escapeText } from "./xml.ts";
+
+/** The properties of a run in the file's own form; letters that stand for a value are slanted. */
+export type RunProperties = (isSlanted: boolean) => string;
+
+const val = (name: string, value: string | number): string => el(`m:${name}`, { "m:val": value });
+const properties = (name: string, inner: string): string => (inner === "" ? "" : el(`m:${name}Pr`, undefined, inner));
+const childrenOf = (node: MathNode): readonly MathNode[] => node.children ?? [];
+/** Word draws a dotted box for a part with nothing in it, and none for this. */
+const unseen = "\u200b";
+const upright = val("sty", "p");
+/** Sums and functions hold what follows them; past this many in each other the rest is written beside them. */
+const maxHeldTerms = 8;
+
+const accentMarks = new Map([["^", "\u0302"], ["ˇ", "\u030c"], ["~", "\u0303"], ["´", "\u0301"], ["`", "\u0300"], ["˙", "\u0307"], ["¨", "\u0308"], ["\u20db", "\u20db"], ["˘", "\u0306"], ["¯", "\u0305"], ["→", "\u20d7"], ["←", "\u20d6"], ["˚", "\u030a"]]);
+/** The space character closest to each width, in em. */
+const spaceCharacters = new Map([["0.1667em", "\u2009"], ["0.2222em", "\u205f"], ["0.25em", "\u2005"], ["0.2778em", "\u2004"], ["0.3333em", "\u00a0"], ["0.5em", "\u2002"], ["1em", "\u2003"], ["2em", "\u2003\u2003"]]);
+
+/** Writes the formulas of one document, up to maxDrawnMath characters in all. */
+export class OfficeMath {
+  #left = maxDrawnMath;
+
+  /** `tex` as an `m:oMath` (`isBlock`: in an `m:oMathPara`), or null when it can't be drawn or the document has had its share. */
+  xml(tex: string, isBlock: boolean, runProperties: RunProperties): string | null {
+    if (this.#left <= 0) return null;
+    const reading = readTex(tex);
+    if (!reading.ok) return null;
+    const math = el("m:oMath", undefined, new Writer(isBlock, runProperties).row([reading.math]));
+    // Nothing to see, such as {}: its TeX says more.
+    if (math === "<m:oMath/>") return null;
+    this.#left -= math.length;
+    return this.#left < 0 ? null : isBlock ? el("m:oMathPara", undefined, math) : math;
+  }
+}
+
+/** Characters of one style, waiting for more of the same: they are one run. */
+interface Leaf {
+  readonly text: string;
+  readonly style: string;
+}
+
+/** Recurses as deep as a formula nests, which `readTex` caps. */
+class Writer {
+  readonly #isBlock: boolean;
+  readonly #runProperties: RunProperties;
+  /** How many sums and functions hold what is being written. */
+  #held = 0;
+
+  constructor(isBlock: boolean, runProperties: RunProperties) {
+    this.#isBlock = isBlock;
+    this.#runProperties = runProperties;
+  }
+
+  /** What a part of a structure holds. */
+  #part(node: MathNode | undefined): string {
+    return (node && this.row([node])) || this.#run({ text: unseen, style: "" });
+  }
+
+  row(nodes: readonly MathNode[]): string {
+    const flat = nodes.flatMap(function inRow(node): readonly MathNode[] {
+      const isPlain = node.tag === "mstyle" || (node.tag === "mrow" && !isStretched(node.children?.[0]) && !isStretched(node.children?.at(-1)));
+      return isPlain ? childrenOf(node).flatMap(inRow) : [node];
+    });
+    let xml = "";
+    let waiting: Leaf | null = null;
+    const endRun = (): void => {
+      if (waiting) xml += this.#run(waiting);
+      waiting = null;
+    };
+    for (let i = 0; i < flat.length; i++) {
+      const node = flat[i]!;
+      const leaf = leafOf(node);
+      const isFunction = isFunctionName(coreOf(node));
+      if (this.#held < maxHeldTerms && (isFunction || coreOf(node).attributes?.largeop)) {
+        // The thin space after a function's name comes with the structure.
+        const from = isFunction && flat[i + 1]?.tag === "mspace" ? i + 2 : i + 1;
+        const to = endOfTerm(flat, from);
+        if (to > from) {
+          this.#held++;
+          const term = this.row(flat.slice(from, to));
+          this.#held--;
+          if (term) {
+            endRun();
+            xml += isFunction ? el("m:func", undefined, this.#of("fName", node) + el("m:e", undefined, term)) : this.#large(node, term);
+            i = to - 1;
+            continue;
+          }
+        }
+      }
+      // The one before the name does too.
+      if (node.tag === "mspace" && node.attributes?.width === "0.1667em" && flat[i + 1] && isFunctionName(coreOf(flat[i + 1]!))) continue;
+      if (!leaf) {
+        endRun();
+        // Indexes before a letter: Word has them on the letter.
+        if (/^msu(?:b|p|bsup)$/.test(node.tag) && isNothing(node.children![0]!) && flat[i + 1]) xml += this.#before(node, flat[++i]!);
+        else xml += this.#structure(node);
+        continue;
+      }
+      if (waiting && (waiting as Leaf).style !== leaf.style) endRun();
+      waiting = { text: ((waiting as Leaf | null)?.text ?? "") + leaf.text, style: leaf.style };
+    }
+    endRun();
+    return xml;
+  }
+
+  #run({ text, style }: Leaf): string {
+    if (text === "") return "";
+    return el("m:r", undefined, properties("r", style) + this.#runProperties(style === "") + `<m:t xml:space="preserve">${escapeText(text)}</m:t>`);
+  }
+
+  #of(name: string, node: MathNode | undefined): string {
+    return el(`m:${name}`, undefined, this.#part(node));
+  }
+
+  /** A sum, a product or an integral, with what it is over. */
+  #large(node: MathNode, term: string): string {
+    const [first, second] = childrenOf(node).slice(1);
+    const hasBoth = second !== undefined;
+    const isBelow = node.tag === "msub" || node.tag === "munder";
+    const [below, above] = hasBoth ? [first, second] : isBelow ? [first, undefined] : [undefined, first];
+    const sign = coreOf(node);
+    // In a line of text the limits of a sum go beside it, as in TeX.
+    const areBeside = node.tag.startsWith("ms") || (!this.#isBlock && sign.attributes?.movablelimits === "true");
+    const settings = val("chr", sign.text!) + val("limLoc", areBeside ? "subSup" : "undOvr") + (below ? "" : val("subHide", 1)) + (above ? "" : val("supHide", 1));
+    return el("m:nary", undefined, properties("nary", settings) + (below ? this.#of("sub", below) : el("m:sub")) + (above ? this.#of("sup", above) : el("m:sup")) + el("m:e", undefined, term));
+  }
+
+  #before(node: MathNode, base: MathNode): string {
+    const [, first, second] = childrenOf(node);
+    const [below, above] = node.tag === "msup" ? [undefined, first] : [first, second];
+    return el("m:sPre", undefined, this.#of("sub", below) + this.#of("sup", above) + this.#of("e", base));
+  }
+
+  #structure(node: MathNode): string {
+    const all = childrenOf(node);
+    const [a, b, c] = all;
+    const inside = (): string => el("m:e", undefined, this.row(all) || this.#part(undefined));
+    switch (node.tag) {
+      case "mfrac":
+        return el("m:f", undefined, properties("f", node.attributes?.linethickness === "0" ? val("type", "noBar") : "") + this.#of("num", a) + this.#of("den", b));
+      case "msqrt":
+        return el("m:rad", undefined, properties("rad", val("degHide", 1)) + el("m:deg") + inside());
+      case "mroot":
+        return el("m:rad", undefined, this.#of("deg", b) + this.#of("e", a));
+      case "msub":
+        return el("m:sSub", undefined, this.#of("e", a) + this.#of("sub", b));
+      case "msup":
+        return el("m:sSup", undefined, this.#of("e", a) + this.#of("sup", b));
+      case "msubsup":
+        return el("m:sSubSup", undefined, this.#of("e", a) + this.#of("sub", b) + this.#of("sup", c));
+      case "munderover":
+        return el("m:limUpp", undefined, el("m:e", undefined, el("m:limLow", undefined, this.#of("e", a) + this.#of("lim", b))) + this.#of("lim", c));
+      case "munder":
+      case "mover":
+        return this.#marked(node, node.tag === "munder");
+      case "mtable":
+        return this.#table(node);
+      case "mphantom":
+        return el("m:phant", undefined, properties("phant", val("show", 0)) + inside());
+      case "menclose":
+        return el("m:borderBox", undefined, inside());
+      default:
+        return this.#fenced(all);
+    }
+  }
+
+  /** An accent, a line, a brace, or one thing over or under another. */
+  #marked(node: MathNode, isBelow: boolean): string {
+    const [base, mark] = childrenOf(node);
+    const { accent, accentunder } = node.attributes ?? {};
+    if (!accent && !accentunder) return el(isBelow ? "m:limLow" : "m:limUpp", undefined, this.#of("e", base) + this.#of("lim", mark));
+    const sign = mark!.text!;
+    const place = isBelow ? "bot" : "top";
+    if (sign === "_" || (sign === "¯" && mark!.attributes?.stretchy === "true")) return el("m:bar", undefined, properties("bar", val("pos", place)) + this.#of("e", base));
+    const combining = isBelow ? undefined : accentMarks.get(sign);
+    if (combining) return el("m:acc", undefined, properties("acc", val("chr", combining)) + this.#of("e", base));
+    return el("m:groupChr", undefined, properties("groupChr", val("chr", sign) + val("pos", place) + val("vertJc", isBelow ? "top" : "bot")) + this.#of("e", base));
+  }
+
+  /** Brackets that grow, around what may be parted by signs that grow with them. */
+  #fenced(all: readonly MathNode[]): string {
+    const [open, close] = [isStretched(all[0]), all.length > 1 && isStretched(all.at(-1))];
+    const parts: MathNode[][] = [[]];
+    let separator = "";
+    for (const node of all.slice(open ? 1 : 0, close ? -1 : undefined)) {
+      // Word has one sign for all the parts; another one stays inside its part.
+      if (isStretched(node) && (separator === "" || separator === node.text)) {
+        separator = node.text!;
+        parts.push([]);
+      } else parts.at(-1)!.push(node);
+    }
+    const settings = val("begChr", open ? all[0]!.text! : "") + (separator && val("sepChr", separator)) + val("endChr", close ? all.at(-1)!.text! : "");
+    return el("m:d", undefined, properties("d", settings) + parts.map((part) => el("m:e", undefined, this.row(part) || this.#part(undefined))).join(""));
+  }
+
+  #table(node: MathNode): string {
+    const rows = childrenOf(node).map(childrenOf);
+    const cell = (at: MathNode | undefined): string => (at && this.row(childrenOf(at))) || this.#part(undefined);
+    if (node.attributes?.columnspacing === "0em") {
+      // Lines aligned at their marks.
+      const mark = this.#run({ text: "&", style: "" });
+      return el("m:eqArr", undefined, rows.map((cells) => el("m:e", undefined, cells.map((each) => this.row(childrenOf(each))).join(mark) || this.#part(undefined))).join(""));
+    }
+    const width = Math.max(...rows.map((cells) => cells.length));
+    // A formula could ask for far more cells than it has, with one long row among many short ones.
+    if (width * rows.length > maxTableCells) return rows.map((cells) => cells.map(cell).join("")).join("");
+    const alignOf = (column: number): string => rows.find((cells) => cells[column])?.[column]!.attributes?.columnalign ?? "center";
+    const columns = Array.from({ length: width }, (_, column) => el("m:mc", undefined, el("m:mcPr", undefined, val("count", 1) + val("mcJc", alignOf(column))))).join("");
+    const lines = rows.map((cells) => el("m:mr", undefined, Array.from({ length: width }, (_, column) => el("m:e", undefined, cell(cells[column]))).join("")));
+    return el("m:m", undefined, properties("m", el("m:mcs", undefined, columns)) + lines.join(""));
+  }
+}
+
+const maxTableCells = 10_000;
+
+const isStretched = (node: MathNode | undefined): boolean => node?.tag === "mo" && node.attributes?.fence === "true";
+const isNothing = (node: MathNode): boolean => node.tag === "mrow" && childrenOf(node).length === 0;
+
+/** What scripts are on. */
+function coreOf(node: MathNode): MathNode {
+  return /^(?:msu|mun|mov)/.test(node.tag) && !node.attributes?.accent && !node.attributes?.accentunder ? node.children![0]! : node;
+}
+
+/** `sin`, `lim` and the like. */
+const isFunctionName = ({ tag, text, attributes }: MathNode): boolean => (tag === "mi" ? functions.has(text!) : tag === "mo" && attributes?.movablelimits !== undefined && !attributes.largeop);
+
+/** Where what a sum or a function is over ends: at the next sign outside brackets, or at the end. */
+function endOfTerm(nodes: readonly MathNode[], from: number): number {
+  let open = 0;
+  for (let i = from; i < nodes.length; i++) {
+    const { tag, text = "", attributes } = nodes[i]!;
+    if (tag !== "mo") continue;
+    if (/^[([{⟨⌊⌈]$/.test(text)) open++;
+    else if (/^[)\]}⟩⌋⌉]$/.test(text)) {
+      if (--open < 0) return i;
+    } else if (open === 0 && !attributes?.largeop && attributes?.movablelimits === undefined && !/^[|‖′″‴]/.test(text)) return i;
+  }
+  return nodes.length;
+}
+
+/** The characters of a leaf and how they are set; null for a structure. */
+function leafOf({ tag, text = "", attributes }: MathNode): Leaf | null {
+  switch (tag) {
+    case "mi":
+      // An & lines up equations unless it is marked as meant.
+      if (text === "&") return { text, style: el("m:lit") + upright };
+      return { text, style: attributes?.mathvariant === "normal" || /^(?:..|[\u{1d400}-\u{1d7ff}])/u.test(text) ? upright : "" };
+    case "mn":
+      return { text, style: "" };
+    case "mo":
+      if (text === "mod") return { text: `\u205f${text}\u205f`, style: upright };
+      return { text, style: /[A-Za-z]/.test(text) ? upright : "" };
+    case "mtext":
+      return { text: text.replaceAll("\u00a0", " "), style: el("m:nor") };
+    case "mspace":
+      return { text: spaceCharacters.get(attributes?.width ?? "") ?? "", style: "" };
+    default:
+      return null;
+  }
+}
