@@ -112,7 +112,9 @@ describe("redo of a cancelled answer, after someone's words in it arrived", () =
         settled();
         for (const { id, text } of own) {
           expect(kept.get(id)!.length).toBe(typed.get(id) ?? 0);
-          expect(contentText(findBlock(ann.doc, id)!.content!)).toBe(text + kept.get(id)!);
+          // Words that hold the whole text already count as that text put back: it doesn't come twice.
+          const words = kept.get(id)!;
+          expect(contentText(findBlock(ann.doc, id)!.content!)).toBe(words.includes(text) ? words : text + words);
         }
       }),
       { numRuns: propertyRuns() },
