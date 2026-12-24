@@ -72,15 +72,17 @@ describe("DemoSession", () => {
     runUntil(() => textOf(session.editor, "p3") === "Two");
     session.goOffline();
     expect(session.agentCaret).toBeNull();
+    expect(session.hasWaitingEdits).toBe(false);
     session.addTask("Mine");
     session.toggleTask("t1");
-    expect(session.waitingEdits).toBe(2);
+    expect(session.hasWaitingEdits).toBe(true);
     runUntil(() => textOf(session.agentEditor, "p4").length === 5);
     expect(textOf(session.editor, "p3")).toBe("Two");
     expect(JSON.stringify(session.agentEditor.doc)).not.toContain("Mine");
 
     session.goOnline();
-    expect(session.waitingEdits).toBe(0);
+    expect(session.hasWaitingEdits).toBe(false);
+    expect(session.log.lines.map(({ text }) => text)).toContain("online · your edits sent, the agent's received");
     expect(session.editor.doc).toEqual(session.agentEditor.doc);
     expect(JSON.stringify(session.agentEditor.doc)).toContain("Mine");
     expect(session.agentCaret).toEqual({ blockId: "p4", offset: 5 });

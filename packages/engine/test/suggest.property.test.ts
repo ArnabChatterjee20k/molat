@@ -451,7 +451,10 @@ describe("suggestion mode with block edits (property)", () => {
         // The actor's own suggested new block, emptied by the range, is taken back, so the block it ends in keeps its own type.
         const start = runs[from.index]![0]!.suggestion;
         const takesBack = from.at === 0 && start?.kind === "insert" && isBy(start.author, user);
-        const contentOf = (doc: Doc) => doc.blocks.map(({ type, attrs, content }) => ({ ...(takesBack ? {} : { type, attrs: attrs ?? {} }), text: content!.map((inline) => (isTextRun(inline) ? inline.text : "@")).join("") }));
+        // Deleting everything makes the empty line that is left a paragraph, unless someone else's change to it is pending: it stays, as it is.
+        const isAllDeleted = !isTyping && accepted.blocks.length === 1 && accepted.blocks[0]!.content!.length === 0;
+        const keepsOthersType = isAllDeleted && start !== undefined && !isBy(start.author, user);
+        const contentOf = (doc: Doc) => doc.blocks.map(({ type, attrs, content }) => ({ ...(takesBack || keepsOthersType ? {} : { type, attrs: attrs ?? {} }), text: content!.map((inline) => (isTextRun(inline) ? inline.text : "@")).join("") }));
         expect(contentOf(accepted)).toEqual(contentOf(plain.editor.doc));
       }),
       { numRuns: propertyRuns() },
