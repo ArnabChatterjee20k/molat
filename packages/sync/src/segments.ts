@@ -25,6 +25,8 @@ export interface Hold {
   readonly block: BlockId;
   /** Tells this marker apart from others that hold the same block: its entry names the one that counts. */
   readonly token: string;
+  /** Where that text is: its shared text and boundary. For when someone removes the block, and with it the entry that says so. */
+  readonly place?: { readonly text: string; readonly token: string };
 }
 
 export interface Segment {
@@ -88,8 +90,8 @@ export function joinEmbed(block: BlockId): { readonly end: true; readonly block:
 }
 
 /** An end marker where the text of a block joined from elsewhere is shown (see line-places.ts). */
-export function holdEmbed({ block, token }: Hold): { readonly end: true; readonly holds: BlockId; readonly at: string } {
-  return { end: true, holds: block, at: token };
+export function holdEmbed({ block, token, place }: Hold): { readonly end: true; readonly holds: BlockId; readonly at: string; readonly text?: string; readonly start?: string } {
+  return { end: true, holds: block, at: token, ...(place === undefined ? {} : { text: place.text, start: place.token }) };
 }
 
 export function boundaryEmbed(boundary: Boundary): BoundaryEmbed {
@@ -840,11 +842,12 @@ function newItem(insert: string | object, attributes: Attributes | undefined): I
   const boundary = asBoundary(insert);
   if (boundary !== undefined) return { kind: "boundary", boundary };
   if (isEnd(insert)) {
-    const { block, holds, at } = insert as { block?: unknown; holds?: unknown; at?: unknown };
+    const { block, holds, at, text, start } = insert as { block?: unknown; holds?: unknown; at?: unknown; text?: unknown; start?: unknown };
+    const place = typeof text === "string" && typeof start === "string" ? { place: { text, token: start } } : {};
     return {
       kind: "end",
       ...(typeof block === "string" ? { block } : {}),
-      ...(typeof holds === "string" && typeof at === "string" ? { holds: { block: holds, token: at } } : {}),
+      ...(typeof holds === "string" && typeof at === "string" ? { holds: { block: holds, token: at, ...place } } : {}),
     };
   }
   return { kind: "atom", embed: insert, attributes: cleanAttributes(attributes), origin: null };
