@@ -2,7 +2,7 @@
 // closes and the block becomes a node at once, so the parser's own blocks live only while open.
 // The inlines of every paragraph, heading and table cell are read at the end, when the document's
 // link reference definitions are all known.
-import { parseBlocks, type Block, type Definition } from "./block-parser.ts";
+import { parseBlocks, type Block, type Definition, type LinkDefinitions } from "./block-parser.ts";
 import { parseInlines, TooManyDelimiters } from "./inline-parser.ts";
 import type { Stretch } from "./math-span.ts";
 import { readCalloutMarker } from "./callout-marker.ts";
@@ -31,13 +31,15 @@ export interface MarkdownParseOptions {
   readonly restoreInline?: (text: string) => string;
   /** Where `prepareInline` put something in a piece of text, in order. No formula runs across one. */
   readonly setAsideIn?: (text: string) => readonly Stretch[];
+  /** Where reference links look up their label, given the definitions in this text. Only those by default. */
+  readonly definitionsOf?: ((own: ReadonlyMap<string, Definition>) => LinkDefinitions) | undefined;
 }
 
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
 export function parseMarkdown(markdown: string, options: MarkdownParseOptions = {}): RootNode {
   const builder = new TreeBuilder(options);
   const { document, definitions } = parseBlocks(markdown, (block) => builder.node(block), options.hasMathBlocks);
-  builder.readInlines(definitions);
+  builder.readInlines(options.definitionsOf?.(definitions) ?? definitions);
   return { type: "root", children: document.nodes as FlowNode[] };
 }
 
@@ -50,7 +52,7 @@ interface InlineUnit {
 }
 
 class TreeBuilder {
-  private definitions: ReadonlyMap<string, Definition> = new Map();
+  private definitions: LinkDefinitions = new Map<string, Definition>();
   private readonly options: MarkdownParseOptions;
   private readonly units: InlineUnit[] = [];
 
@@ -59,7 +61,7 @@ class TreeBuilder {
   }
 
   /** Reads the inlines of every unit, now that the definitions are known. */
-  readInlines(definitions: ReadonlyMap<string, Definition>): void {
+  readInlines(definitions: LinkDefinitions): void {
     this.definitions = definitions;
     for (const unit of this.units) {
       const texts = unit.texts.map((text) => this.prepared(text));
