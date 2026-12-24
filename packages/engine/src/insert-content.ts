@@ -170,6 +170,7 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false
     const children = (source.children ?? []).map((child) => cloneBlock(d, used, child, isMoved));
     return { id, type, ...attrs, children: withOwnColumns(source, children), ...extra };
   }
+  d.copiedBlocks?.set(id, source.id);
   return { id, type, ...attrs, ...extra };
 }
 
