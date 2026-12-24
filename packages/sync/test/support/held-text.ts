@@ -1,11 +1,26 @@
 // Lines that hold another line's text (#1067), written by hand: nothing in the product writes them yet.
 import * as Y from "yjs";
-import { holdEmbed } from "../../src/segments.ts";
+import { holdEmbed, type Hold } from "../../src/segments.ts";
 
 export const entry = (ydoc: Y.Doc, id: string): Y.Map<unknown> => ydoc.getMap<Y.Map<unknown>>("blocks").get(id)!;
 
+type Place = NonNullable<Hold["place"]>;
+
+/** Where the entry of a block says its text is. */
+export function placeOf(ydoc: Y.Doc, block: string): Place | undefined {
+  const [text, token] = [entry(ydoc, block)?.get("text"), entry(ydoc, block)?.get("boundary")];
+  return typeof text === "string" && typeof token === "string" ? { text, token } : undefined;
+}
+
+/** Every boundary there is, also those of removed blocks. */
+export function placesIn(ydoc: Y.Doc): Place[] {
+  return [...ydoc.getMap<Y.Text>("texts")]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .flatMap(([text, shared]) => (shared.toDelta() as { insert: { boundary?: string } }[]).flatMap(({ insert: { boundary } }) => (boundary === undefined ? [] : [{ text, token: boundary }])));
+}
+
 /** Puts a marker for `block` in the text of `into`, after `offset` of its characters (at the end by default). */
-export function putMarker(ydoc: Y.Doc, block: string, token: string, into: string, offset = Infinity): void {
+export function putMarker(ydoc: Y.Doc, block: string, token: string, into: string, offset = Infinity, place = placeOf(ydoc, block)): void {
   const text = ydoc.getMap<Y.Text>("texts").get(entry(ydoc, into).get("text") as string)!;
   let index = 0;
   let at: number | undefined;
@@ -25,7 +40,7 @@ export function putMarker(ydoc: Y.Doc, block: string, token: string, into: strin
     }
     index += insert.length;
   }
-  text.insertEmbed(at!, holdEmbed({ block, token }));
+  text.insertEmbed(at!, holdEmbed({ block, token, ...(place === undefined ? {} : { place }) }));
 }
 
 /** What a join of `block` into the line of `into` will write when they are apart. */

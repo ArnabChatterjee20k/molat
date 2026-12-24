@@ -93,6 +93,7 @@ import { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./colu
 import { contentBetween, someBlock } from "./content-between.ts";
 import {
   copiedTail,
+  fitContent,
   insertContentAt,
   MAX_INSERT_BLOCKS,
   MAX_INSERT_TEXT,
@@ -108,10 +109,13 @@ import {
   addLinesAfter,
   holdKept,
   holdsOnlyRemoved,
+  holdsOthersInsertion,
   insertedAround,
   isGone,
   isJoinedByTextAfter,
   isOwnSuggestion,
+  isStruck,
+  joinedRun,
   joinHost,
   joinsFormerPlace,
   keepText,
@@ -869,6 +873,57 @@ function repointSplits(d: Draft, from: BlockId, to: BlockId, splits: SplitsByOri
     if (id === to || suggestion?.kind !== "split" || suggestion.from !== from) continue;
     step(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, from: to } });
     into.push(id);
+  }
+}
+
+/**
+ * Two people who split a block at the same moment both name that block as the one they split, and each can have made more
+ * splits on either side of the other's. Among all lines split off one block, points each at the line right before it instead,
+ * as when they had seen each other's, so that rejecting them puts the text back in its order (#1043). Only where two people's
+ * lines meet, and where it matters: one of the two is rejected, or the line stays and one before it is accepted.
+ */
+function chainSplits(d: Draft, pending: readonly SuggestedBlock[], splits: SplitsByOrigin, resolving: ReadonlySet<string>, accept: boolean): void {
+  const lines = pending.filter(({ kind, from }) => kind === "split" && from !== undefined);
+  const originOf = new Map(lines.map(({ blockId, from }) => [blockId, from!]));
+  const firstBlocks = new Map<BlockId, BlockId>();
+  /** The block that all splits up to this one lead back to. */
+  const firstBlockOf = (id: BlockId): BlockId => {
+    const passed = new Set<BlockId>();
+    let first = id;
+    while (!firstBlocks.has(first) && originOf.has(first) && !passed.has(first)) {
+      passed.add(first);
+      first = originOf.get(first)!;
+    }
+    first = firstBlocks.get(first) ?? first;
+    for (const each of passed) firstBlocks.set(each, first);
+    return first;
+  };
+  const shared = new Set<BlockId>();
+  for (const [origin, ids] of splits) if (ids.length > 1) shared.add(firstBlockOf(origin));
+  if (shared.size === 0) return;
+  const lastLines = new Map<BlockId, SuggestedBlock>();
+  /** First blocks with an accepted line so far: it is an ordinary block from now on, so what comes after must not lead back past it. */
+  const cut = new Set<BlockId>();
+  for (const line of lines) {
+    const first = firstBlockOf(line.blockId);
+    if (!shared.has(first) || !blockOf(view(d), first)) continue;
+    const before = lastLines.get(first);
+    // One that was moved to before the block isn't followed by the others.
+    if (!before && compareBlocks(view(d), first, line.blockId) >= 0) continue;
+    lastLines.set(first, line);
+    const isAfterAccepted = cut.has(first);
+    const isResolved = resolving.has(line.suggestion);
+    if (accept && isResolved) cut.add(first);
+    if (!before || originOf.get(line.blockId) === before.blockId) continue;
+    if (accept ? isResolved || !isAfterAccepted : !isResolved && !resolving.has(before.suggestion)) continue;
+    step(d, { type: "set_block", blockId: line.blockId, suggestion: { ...peekBlock(view(d), line.blockId)!.suggestion!, from: before.blockId } });
+    originOf.set(line.blockId, before.blockId);
+  }
+  splits.clear();
+  for (const [id, origin] of originOf) {
+    const made = splits.get(origin);
+    if (made) made.push(id);
+    else splits.set(origin, [id]);
   }
 }
 
@@ -1671,6 +1726,39 @@ function enterBeforeJoined(d: Draft, point: Point): Point {
   return point;
 }
 
+/**
+ * Where Enter goes while suggesting. A line suggested to join one in another container can't be split into that one, nor can
+ * it move to a new item: then what joins is struck where it is and put in the first line as new text, for Enter to split there.
+ */
+function enterInJoined(d: Draft, start: Point): Point {
+  const point = enterBeforeJoined(d, start);
+  const target = block(d, point.blockId);
+  const run = joinedRun(view(d), target);
+  const at = run.indexOf(target);
+  const [host, ...joining] = run as [Block, ...Block[]];
+  const parentId = parentOf(d, target.id);
+  const isApart = at > 0 && (parentOf(d, host.id) !== parentId || (specOf(d, target.type)?.code === true && !specOf(d, host.type)?.code));
+  const isAtStart = at > 0 && skipDeletedText(target.content!, point.offset, -1) === 0;
+  const movesAlong = isItem(d, parentId) && run.slice(isAtStart ? at : at + 1).some(({ id }) => parentOf(d, id) === parentId);
+  // What someone else suggested, or content this schema doesn't know, stays where it is.
+  if ((!isApart && !movesAlong) || joining.some((line) => !isOwnSuggestion(line.suggestion!, d.suggest!.actor) || holdsOthersInsertion(line, d.suggest!.actor) || hasUnknownAtom(d, line))) return point;
+  const textIn = (blocks: readonly Block[]) => blocks.flatMap(({ content }) => content!);
+  const joinable = (content: readonly Inline[]) => fitContent(d, copiedTail(d, content), specOf(d, host.type), true, true);
+  const caret = contentLength(textIn(run.slice(1, at))) + point.offset;
+  const all = textIn(joining);
+  const before = at === 0 ? [] : joinable(sliceContent(all, 0, caret));
+  const after = joinable(at === 0 ? all : sliceContent(all, caret, contentLength(all)));
+  const leaving = leavingText(d, joining.map(({ id }) => id), () => {
+    // The lines themselves stay joined: what someone else types in one at that moment joins the text too.
+    for (const { id } of joining) if (lengthOf(d, id) > 0) step(d, { type: "remove_inline", blockId: id, offset: 0, length: lengthOf(d, id) });
+  });
+  const end = lengthOf(d, host.id);
+  const from = d.run.applied.length;
+  if (before.length + after.length > 0) step(d, { type: "insert_inline", blockId: host.id, offset: end, inlines: [...before, ...after] });
+  noteCopies(d, leaving, from);
+  return at === 0 ? point : { blockId: host.id, offset: end + contentLength(before) };
+}
+
 /** The text block right after text block `id` when it is suggested to join it. What is suggested for removal between them is gone already. */
 function joinedAfter(d: Draft, id: BlockId): BlockId | undefined {
   let next = nextBlock(view(d), id, true);
@@ -1841,11 +1929,14 @@ function toggleTitled(d: Draft, id: BlockId, within: BlockId): BlockId | null {
   return outermost;
 }
 
+/** Whether a line stays in its item when Enter moves what follows the caret to a new one: nothing of it is left to move. */
+const isStayingBehind = (found: Block): boolean => isGone(found) || (found.suggestion?.kind === "join" && found.content!.every(isStruck));
+
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
   if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
-  const point = d.suggest ? enterBeforeJoined(d, requireCaret(d)) : requireCaret(d);
+  const point = d.suggest ? enterInJoined(d, requireCaret(d)) : requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
@@ -1872,9 +1963,11 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
   const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
-  const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
-  const newType = isAtEnd ? spec?.next ?? target.type : target.type;
-  const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
+  const isEmptyLine = d.suggest ? joinedRun(view(d), target).every(({ content }) => content!.every(isStruck)) : text.length === 0;
+  // What follows a joined line is what follows the line it joins.
+  const host = (d.suggest && joinHost(view(d), target)) || target;
+  const next = isAtEnd ? specOf(d, host.type)?.next : undefined;
+  const typeChange = next !== undefined && (next !== target.type || host !== target) ? { newBlockType: next, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
     // Without its children: reading those here would copy the whole list again for each line of inserted text.
@@ -1892,7 +1985,10 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
-    const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    const following = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    // The new line goes past what stays first, so that undo takes it back past that.
+    const moving = d.suggest ? following.filter((id) => !isStayingBehind(peekBlock(view(d), id)!)) : following;
+    if (moving.length < following.length) moveLineEnd(d, [newTextId], itemId, place.index + following.length);
     moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
@@ -1909,7 +2005,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
       return;
     }
   }
-  if (offset === 0 && !isEmptyLine) {
+  if (offset === 0 && !isEmptyLine && !isAtEnd) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
     const id = newBlockId(d);
     // Above a toggle's title is above the toggle.
@@ -2738,6 +2834,7 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
   // Splits made off a block merged away are re-pointed as they go, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
   const pending = findBlockSuggestions(view(d).doc);
+  chainSplits(d, pending, splits, resolving, accept);
   const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set(), hasJoins: pending.some(({ kind }) => kind === "join"), attempt: skipsUnresolvable ? (id, resolve) => resolveOrClear(d, id, resolve) : (_id, resolve) => resolve() };
   const { attempt } = rejecting;
   for (const { blockId, moved } of pending) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
@@ -3767,7 +3864,28 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
   if (!isHeld && holdsOnlyStepText(root, own, origin())) return [op];
   // Each of these edits copies its parent's list of children.
   for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (peekSiblings(view(draft), parentOf(draft, removal.blockId)).length >> 6));
-  return own;
+  // It stays only for the pictures and the like that are the last of what was copied: the rest in it goes.
+  const isForLastOnly = !holdsMore(root, ownLength, ownIds) && [...ids].every((id) => ownIds.has(id));
+  return isForLastOnly ? withoutRest(draft, root, own, lastBlocks) : own;
+}
+
+/** The ops that leave only `kept` in a block, with what they are in. A table keeps its cells. `removals` take out its text. */
+function withoutRest(draft: Draft, root: Block, removals: readonly Operation[], kept: ReadonlySet<BlockId>): readonly Operation[] {
+  const holding = new Set<BlockId>();
+  for (const id of kept) for (let at: BlockId | null = id; at !== null && !holding.has(at) && peekBlock(view(draft), at); at = parentOf(draft, at)) holding.add(at);
+  const going = new Set<BlockId>();
+  const ops: Operation[] = [];
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    for (const child of next.children ?? []) {
+      if (holding.has(child.id) || isTableStructureType(child.type) || child.type === COLUMN) stack.push(child);
+      else {
+        subtreeIds(child, going);
+        ops.push({ type: "remove_block", blockId: child.id });
+      }
+    }
+  }
+  return [...removals.filter((op) => op.type !== "remove_inline" || !going.has(op.blockId)), ...ops];
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
@@ -4782,7 +4900,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (rebase.isGuess) found.isGuess = true;
     // Without a line to join it to, the line can still go back to where that was.
     if (reverted.type === "split_block" && mapped.length > 0 && ops.length === 0) staying.add(reverted.newBlockId);
-    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block") && peekBlock(view(draft), reverted.block.id)) {
+    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block" && op.blockId === reverted.block.id) && peekBlock(view(draft), reverted.block.id)) {
       // The step's own block stays for what others put in it: from here on it is one of theirs.
       for (const id of subtreeIds(reverted.block, new Set())) added().add(id);
       lines = null;

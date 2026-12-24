@@ -1,6 +1,6 @@
 # Example: a page on a GitHub repository
 
-A folder of Markdown files in a GitHub repository is the document store: one file per document, one commit per save, and the commits are the history. There is no server of your own. `createGitHubStore` talks to the GitHub REST API from the page, `connectBackend` puts the file in `<molat-editor>`, and `<molat-history-panel>` lists its commits and restores one.
+A folder of Markdown files in a GitHub repository is the document store: one file per document, one commit per save, and the commits are the history. There is no server of your own. `createGitHubStore` talks to the GitHub REST API from the page, `connectBackend` puts the file in `<molat-editor>`, `<molat-history-panel>` lists its commits and restores one, and `<molat-branch-bar>` starts a branch and opens its pull request.
 
 It is one file, [`src/index.ts`](src/index.ts), on top of the page in [`examples/backends/editor`](../editor/README.md). [Use a Git repo or an Obsidian vault](../../../docs/git-repo-or-obsidian-vault.md) explains the store.
 
@@ -18,7 +18,9 @@ The page asks for the token and keeps it in the tab's session storage. Ten secon
 
 - **Whose token?** This page holds the user's own token, so only run it where every script on the page is yours. For an app with accounts, use a GitHub App: your server keeps the app's key, runs `createGitHubStore` with an installation token, and gives the browser a store of its own, such as the one in [`examples/backends/rest`](../rest/README.md).
 - **One commit per pause.** GitHub limits how many writes a token may make in an hour. `saveAfterMs` is ten seconds here; the default of one second is meant for a database.
-- **Text that others read first.** Give the store a branch of its own, call `startBranch("main")` before the page opens the document, and `openPullRequest("main", { title })` when it is ready. The token then also needs **Pull requests: Read and write**.
+- **Text that others read first.** The branch bar above the toolbar starts a branch of the writer's own, with the text that isn't saved yet, also what a protected `main` refused, and proposes its changes in a pull request. `mainBranch` names the branch others read when it isn't `main`. The token then also needs **Pull requests: Read and write**.
+
+  ![The branch bar on main, on a branch of one's own, and after proposing, in light and dark](branch-bar.png)
 - **Someone else pushed.** Changes to other parts of the text are merged when you next save, and the editor shows them (`mergeOutsideEdits: true`). When you both changed the same paragraph, their version stays, yours is kept as `draft-….md` in the same folder, and the page asks which one to continue with.
 
 ## Tests
