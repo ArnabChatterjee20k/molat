@@ -72,9 +72,9 @@ export interface Editor extends EditorController {
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
 
-/** The result of a command, with its transaction marked when the options ask to keep text that is still on its way. */
-function withLateText(applied: AppliedTransaction, options: RunOptions | undefined): AppliedTransaction {
-  return options?.keepsLateText === true ? { ...applied, transaction: { ...applied.transaction, keepsLateText: true } } : applied;
+/** An undo takes back what its own actor did: what someone else typed there, and hasn't arrived yet, stays (#1330). */
+function keepingLateText(applied: AppliedTransaction): AppliedTransaction {
+  return { ...applied, transaction: { ...applied.transaction, keepsLateText: true } };
 }
 
 const localUser: Actor = { kind: "user", id: "local" };
@@ -217,7 +217,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       const result = runBlockCommand(custom, name, args, false, before, mode);
       if (!result.ok) return result;
       keepTypingRun(mode, result.value.state.doc);
-      commit(previous, withLateText(result.value, options));
+      commit(previous, result.value);
       return ok();
     }
     const attempt = () => runCommand(state, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
@@ -242,7 +242,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     }
     if (!result.ok) return result;
     keepTypingRun(mode, result.value.state.doc);
-    commit(previous, withLateText(result.value, options));
+    commit(previous, name === "undo" ? keepingLateText(result.value) : result.value);
     return ok();
   }
 

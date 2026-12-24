@@ -43,8 +43,6 @@ export interface RunOptions {
    * at `selectionAfter` when it is given. Not allowed with "undo" and "redo".
    */
   readonly before?: { readonly ops: readonly Operation[]; readonly selectionAfter?: Selection };
-  /** Sets `keepsLateText` on the command's transaction (see `Transaction`), for an undo that takes out an agent's cancelled answer. */
-  readonly keepsLateText?: boolean;
 }
 
 /** A rectangle in viewport pixels. Kept DOM-free so the engine compiles without the DOM lib. */
