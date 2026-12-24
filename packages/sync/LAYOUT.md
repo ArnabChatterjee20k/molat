@@ -316,6 +316,19 @@ accepted (#540). `null` means none; so does no key on a block that never had one
   `canWrite`, `bindEditor` then has the editor keep it (`keepMovedText`), as a direct join does: the block's `insert`
   suggestion is cleared, and the rest of its text gets insertion marks. Replicas that do so at once write the same. The
   format doesn't change, so a document in which this happened before stays as it is.
+- **A suggested drag taken back while someone accepts it** (#1317). Accepting deletes the text where it was, undoing or
+  rejecting deletes it where it went, and Yjs keeps both deletions, so the text would be gone. With `canWrite`,
+  `bindEditor` has the editor of whoever accepted put it back where the accept left it, when one change both
+  1. clears the deletion mark of letters that are deleted already, which only someone who hadn't heard of the accept
+     does (a whole line struck between others has no mark of its own, and goes by theirs), and
+  2. takes away text that this accept kept and that reads the same as the text it deleted.
+
+  A suggested deletion that isn't part of a drag stays deleted. The text is new to Yjs, written in one transaction with a
+  record in `reviewMarks` that clears an `insertion` mark with the suggestion's id from its letters. They don't have that
+  mark, so it changes nothing shown; it says that this is the text put back. When two people accepted and both put it back,
+  the one with the higher Yjs client id takes theirs out again (`takeDragOut`), as each does when the drag turns out to
+  have been made again at the same moment. It stays there twice when it was changed in between. What an accept kept is only
+  known while that editor is open: closed before the other change arrives, the text stays gone.
 
 ## Extra fields and content the schema does not know
 

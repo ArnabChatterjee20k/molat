@@ -1,6 +1,8 @@
 import type * as Y from "yjs";
 import type { Actor, Editor, MolatError, Operation, Transaction } from "@molat/engine";
+import { acceptedDrags } from "./accepted-drags.ts";
 import { bindYDoc, type BindingOptions, type YDocBinding } from "./binding.ts";
+import { markEncodingFor } from "./layout.ts";
 import { tableRepair } from "./table-repair.ts";
 
 export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTransaction"> {
@@ -46,10 +48,11 @@ const textOnlyOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "r
  * the editor telling listeners about changes in commit order, as `createEditor`'s editor does.
  *
  * With `canWrite`, it also has the editor repair tables, gives back text that two changes at
- * once left in a block that is gone, and keeps text they left in a block suggested as new. Repair ids
+ * once left in a block that is gone, keeps text they left in a block suggested as new, and puts back the text of a
+ * suggested drag that this user accepted while someone else took it back. Repair ids
  * come from the table's, so replicas repairing the same doc at once write the same blocks and agree.
  */
-export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables" | "keepMovedText">>, options: EditorBindingOptions = {}): EditorBinding {
+export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables" | "keepMovedText" | "putDragBack" | "takeDragOut">>, options: EditorBindingOptions = {}): EditorBinding {
   const { onRemoteRefused, canWrite: canWriteAtFirst = false, actorOf, ...bindingOptions } = options;
   let canWrite = canWriteAtFirst;
   let isDestroyed = false;
@@ -85,6 +88,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
           const moved = binding.takeMovedText();
           if (before && moved.length > 0) editor.keepMovedText?.(before, moved);
         }
+        if (before && !isDestroyed) drags.afterRemote(before, result.value.ops, canWrite);
         repairAfter(result.value);
         // Last: the editor hears of this one only later, and must not edit in between.
         if (canWrite && !isDestroyed) binding.returnStrayText();
@@ -94,7 +98,11 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
       onRemoteRefused(result.error, transaction);
     },
   });
+  const drags = acceptedDrags(ydoc, editor, markEncodingFor(options.schema));
+  let shown = editor.doc;
   const unsubscribe = editor.subscribe((change) => {
+    const before = shown;
+    shown = editor.doc;
     if (isAwaitingRemoteChange) {
       isAwaitingRemoteChange = false;
       return;
@@ -102,12 +110,14 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
     if (remoteTransactions.has(change.transaction)) return;
     if (!change.docChanged) return;
     binding.applyOperations(change.transaction.ops, undefined, change.transaction.keepsLateText);
+    if (before) drags.afterLocal(before, change.transaction.ops);
     // An undo can bring back a cell whose column someone deleted in the meantime. A repair needs no other.
     if (change.actor.kind !== "system" || change.actor.id !== "table-repair") repairAfter(change.transaction);
   });
   function destroy(): void {
     isDestroyed = true;
     repair.destroy();
+    drags.destroy();
     unsubscribe();
     ydoc.off("afterTransaction", noteTransaction);
     binding.destroy();
