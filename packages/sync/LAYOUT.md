@@ -134,6 +134,7 @@ the end marker where its text starts names it (`joined-text.ts`):
   place of that (see "Removed containers"). If the block is put back (undo, redo) before any text arrived, its new
   entry has the same `text` and `boundary`, so the text shows in it. Each such paragraph leaves about 170 bytes. A removal
   without `keepsLateText`, as when someone deletes a block, deletes the entry, and text typed there meanwhile stays hidden.
+  Table repair sets it too (#708): nobody chose to remove the empty hidden cells it takes out.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so

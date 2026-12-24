@@ -229,6 +229,15 @@ function bringIntoView(place: Point): void {
   if (y < toolbarHeight() || y > seen.height * 0.75) window.scrollBy({ top: y - seen.height / 3, behavior: "instant" });
 }
 
+/** Whether the person is still where they are now: not in a field outside the text since, and they haven't scrolled. */
+function watchForLeaving(): () => boolean {
+  const buttonsTop = (): number => byId("cmd-rewrite").getBoundingClientRect().top;
+  const [scroll, top] = [window.scrollY, buttonsTop()];
+  // Text growing above the window changes one of the two, a person's scroll both.
+  const hasScrolled = (): boolean => Math.abs(window.scrollY - scroll) > 1 && Math.abs(buttonsTop() - top) > 1;
+  return () => !hasScrolled() && !document.activeElement?.matches("input, textarea");
+}
+
 /** `place` is where the agent starts writing, when it writes in the text. */
 function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = null): void {
   active = run;
@@ -410,6 +419,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
   const isWritten = kept.startWriting(replacement.suggestion);
+  const isStillHere = watchForLeaving();
   const abort = new AbortController();
   begin(`${label}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false }, actor, { blockId: target.blockId, offset: target.to });
   let message = "";
@@ -431,7 +441,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
         message = "Suggested. Accept or reject it on the card.";
         // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
         const { selection } = editor;
-        if (selection.kind === "text" && selection.head.blockId === target.blockId) bringIntoView(selection.head);
+        if (selection.kind === "text" && selection.head.blockId === target.blockId && isStillHere()) bringIntoView(selection.head);
       } else message = finished.error.message;
     }
   } catch (error) {

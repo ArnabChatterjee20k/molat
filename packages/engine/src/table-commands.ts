@@ -837,7 +837,8 @@ const settledTables = new WeakSet<Block>();
  * captions in a row at its start (folded into the first), and anchors tables written without columns. Run it after
  * remote transactions: the result is not added to undo history. An empty hidden cell is removed; one
  * holding content is never removed or merged away (a peer may be moving text into it at the same
- * time) but shown in a new column, other rows getting an empty cell there, so no text is lost; gaps
+ * time) but shown in a new column, other rows getting an empty cell there, so no text is lost. What a
+ * peer types in an empty one at the same time stays too, as a line of its own (`keepsLateText`); gaps
  * are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
  * left alone. Repairing a repaired doc changes nothing.
  */
@@ -867,5 +868,5 @@ export function repairTables(state: EditorState, actor: Actor = repairActor): Re
     throw error;
   }
   if (d.run.applied.length === 0) for (const table of tables) settledTables.add(table);
-  return finishDraft(d, { transaction: { actor, addToHistory: false } });
+  return finishDraft(d, { transaction: { actor, addToHistory: false, keepsLateText: true } });
 }

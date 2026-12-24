@@ -61,3 +61,29 @@ test("the toolbar stays in reach in a long text, with the find bar and a table's
   await page.getByRole("button", { name: "Table options" }).tap();
   await expect(page.getByRole("menuitem", { name: "Insert row below" })).toBeVisible();
 });
+
+for (const [leaving, leave] of [
+  ["typing in the brief", async (page: Page) => { await page.locator("#brief").tap(); await page.keyboard.type(" and testers"); }],
+  ["scrolling away", async (page: Page) => page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))],
+] as const) {
+  test(`someone ${leaving} while Rewrite runs isn't taken back to the text`, async ({ page, inputMode }) => {
+    await openWriter(page, inputMode, "&stubDelay=60");
+    await page.locator("#try-it").tap();
+    await waitUntilIdle(page);
+    await page.locator("#editor p").first().tap();
+    await page.locator("#cmd-rewrite").tap();
+    await leave(page);
+    expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+    const scroll = await page.evaluate(() => window.scrollY);
+    await waitUntilIdle(page);
+    await expect(page.locator("#status")).toContainText("Accept or reject it on the card");
+    expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
+  });
+}
+
+test("the toolbar doesn't stay over the text on paper", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  await expect(toolbar(page)).toHaveCSS("position", "sticky");
+  await page.emulateMedia({ media: "print" });
+  await expect(toolbar(page)).toHaveCSS("position", "static");
+});
