@@ -3,7 +3,7 @@ import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun, tableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
-import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
+import { mathAsCode, mathBlockAsCode, maxDrawnMath, texOf } from "@molat/engine/math";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { chartPictureName, emuPerPixel, highlightNames } from "../docx/conventions.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -13,7 +13,8 @@ import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { columnTwips, headingLevel, inlineText, isHardBreak, pictureExtent, pictureSize } from "../writing.ts";
 import { el, escapeText } from "../xml.ts";
-import { codeBlockStyleName, defaultHighlightHex, listStyleNames, odtMime, quoteSectionName, taskGlyphs, type ListKind } from "./conventions.ts";
+import { codeBlockStyleName, defaultHighlightHex, equationName, inlineEquationName, listStyleNames, odtMime, quoteSectionName, taskGlyphs, type ListKind } from "./conventions.ts";
+import { equationXml } from "./equation.ts";
 import { boldProps, contentXml, encodedStyleName, imageDescription, italicProps, manifestXml, styleNames, stylesXml } from "./parts.ts";
 
 export interface OdtExportOptions {
@@ -42,6 +43,10 @@ interface ExportContext {
   readonly linkedIds: Set<string>;
   /** Bookmarks waiting for the next paragraph: a list or a quote has no place of its own for one. */
   readonly pendingBookmarks: string[];
+  /** The content of each formula object, by its folder. */
+  readonly equations: Map<string, string>;
+  /** What is left of maxDrawnMath. */
+  equationSizeLeft: number;
   pictureCount: number;
   chartCount: number;
   sectionCount: number;
@@ -81,6 +86,8 @@ export async function exportOdt(input: Doc, options: OdtExportOptions = {}): Pro
     codeBlockStyles: new Set(),
     linkedIds: linkedIdsOf(blocks),
     pendingBookmarks: [],
+    equations: new Map(),
+    equationSizeLeft: maxDrawnMath,
     pictureCount: 0,
     chartCount: 0,
     sectionCount: 0,
@@ -100,9 +107,10 @@ export async function exportOdt(input: Doc, options: OdtExportOptions = {}): Pro
     mimetype: [strToU8(odtMime), { level: 0, mtime }],
     "content.xml": text(contentXml(automaticStyles, body)),
     "styles.xml": text(stylesXml([...ctx.codeBlockStyles])),
-    "META-INF/manifest.xml": text(manifestXml(ctx.media)),
+    "META-INF/manifest.xml": text(manifestXml(ctx.media, ctx.equations.keys())),
   };
   for (const [path, { bytes }] of ctx.media) files[path] = [bytes, { level: path.endsWith(".svg") ? 6 : 0, mtime }];
+  for (const [folder, xml] of ctx.equations) files[`${folder}/content.xml`] = text(xml);
   return zipSync(files);
 }
 
@@ -243,6 +251,35 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   return paragraphElement("text:p", { "text:style-name": paragraphStyle(place, ctx) }, picture, ctx);
 }
 
+// ---- Equations ----
+
+/** Each is a file of its own in the package, and importers refuse packages of very many files. */
+const maxEquations = 5_000;
+
+/** An equation as a formula object in a frame; null when it can't be drawn or the document has had its share. */
+function equationFrame(tex: string, isBlock: boolean, ctx: ExportContext): string | null {
+  if (ctx.equations.size >= maxEquations || ctx.equationSizeLeft <= 0) return null;
+  const xml = equationXml(tex, isBlock);
+  ctx.equationSizeLeft -= xml?.length ?? 0;
+  if (xml === null || ctx.equationSizeLeft < 0) return null;
+  const number = ctx.equations.size + 1;
+  const folder = `Equation ${number}`;
+  ctx.equations.set(folder, xml);
+  const style = automaticStyle("graphic", "", el("style:graphic-properties", { "style:vertical-pos": "middle", "style:vertical-rel": "text" }), "Equation", ctx);
+  // Without a size: the program that draws it knows how large it is.
+  return el(
+    "draw:frame",
+    { "draw:style-name": style, "draw:name": `${isBlock ? equationName : inlineEquationName} ${number}`, "text:anchor-type": "as-char" },
+    el("draw:object", { "xlink:href": `./${folder}`, "xlink:type": "simple", "xlink:show": "embed", "xlink:actuate": "onLoad" }) + imageDescription(tex),
+  );
+}
+
+function mathBlockXml(block: Block, place: Placement, ctx: ExportContext): string {
+  const frame = equationFrame(texOf(block.attrs), true, ctx);
+  if (frame === null) return codeBlockXml(mathBlockAsCode(block), ctx);
+  return paragraphElement("text:p", { "text:style-name": paragraphStyle({ ...place, align: place.align ?? "center" }, ctx) }, frame, ctx);
+}
+
 // ---- Blocks ----
 
 function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContext): string {
@@ -265,7 +302,7 @@ function blockPieces(block: Block, place: Placement, ctx: ExportContext): Piece[
     case "code_block":
       return inItem(codeBlockXml(block, ctx));
     case "math_block":
-      return inItem(codeBlockXml(mathBlockAsCode(block), ctx));
+      return inItem(mathBlockXml(block, place, ctx));
     case "horizontal_rule":
       return inItem(paragraphElement("text:p", { "text:style-name": encodedStyleName(styleNames.rule) }, "", ctx));
     case "image":
@@ -476,15 +513,20 @@ const shownText = (inline: Inline | undefined): string => (inline === undefined 
 
 function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
   // Runs that show nothing would hide what a space stands next to.
-  const shown = content.map((inline): [Inline, string] => [mathAsCode(inline) ?? inline, shownText(inline)]).filter(([, text]) => text !== "");
+  const shown = content.flatMap((inline): [Inline, string, string?][] => {
+    const frame = !isTextRun(inline) && inline.type === "math" ? equationFrame(texOf(inline.attrs), false, ctx) : null;
+    if (frame !== null) return [[inline, "\ufffc", frame]];
+    const text = shownText(inline);
+    return text === "" ? [] : [[mathAsCode(inline) ?? inline, text]];
+  });
   let xml = "";
   for (let index = 0; index < shown.length; ) {
     const href = linkHref(shown[index]![0].marks);
     let runs = "";
     for (; index < shown.length && linkHref(shown[index]![0].marks) === href; index++) {
-      const [inline, text] = shown[index]!;
+      const [inline, text, frame] = shown[index]!;
       const style = textStyle(inline.marks ?? [], ctx);
-      const run = textXml(text, shown[index - 1]?.[1].at(-1), shown[index + 1]?.[1][0]);
+      const run = frame ?? textXml(text, shown[index - 1]?.[1].at(-1), shown[index + 1]?.[1][0]);
       runs += style === undefined ? run : el("text:span", { "text:style-name": style }, run);
     }
     xml += href === undefined ? runs : el("text:a", { "xlink:type": "simple", "xlink:href": href }, runs);

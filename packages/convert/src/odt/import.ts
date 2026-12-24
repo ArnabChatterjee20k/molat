@@ -1,6 +1,7 @@
 // .odt (OpenDocument text) → Molat Doc.
 import type { BlockId, Doc, Inline, JsonValue, Mark } from "@molat/engine";
 import { isTextRun, MAX_BLOCK_DEPTH } from "@molat/engine";
+import { texOf } from "@molat/engine/math";
 import { isChartPictureName } from "../docx/conventions.ts";
 import { mimeOfExtension, pictureMimeOfBytes, toDataUrl } from "../image.ts";
 import { normalizeInlines } from "../inline-runs.ts";
@@ -8,7 +9,8 @@ import { isElement, leadingCheckbox, marksOf, randomIds, safeHref, tableFromCell
 import { isExportableImageSrc } from "../url.ts";
 import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, textOf, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { readZip, ZipError } from "../zip.ts";
-import { isQuoteSectionName, listStyleNames } from "./conventions.ts";
+import { isInlineEquationName, isQuoteSectionName, listStyleNames } from "./conventions.ts";
+import { readEquation, type ReadEquation } from "./equation.ts";
 import { emptyElement, lengthInPixels, listNumber, readOdtStyles, type OdtStyles, type ParagraphLook } from "./styles.ts";
 
 export interface OdtImportOptions {
@@ -60,6 +62,7 @@ export async function importOdt(file: Uint8Array | ArrayBuffer, options: OdtImpo
     nextNumberByList: new Map(),
     waitingAnchors: [],
     lastListIn: new WeakMap(),
+    equations: new Map(),
     expansionLeft: maxExpansion,
     tableDepth: 0,
     tableCellCount: 0,
@@ -78,8 +81,8 @@ type PackageFiles = ReadonlyMap<string, Uint8Array>;
 
 /** More entries than any real document has. */
 const maxEntries = 10_000;
-/** The parts we read, and pictures: programs keep them in different folders, and stand-ins for embedded objects have no extension. */
-const neededPart = /^(content\.xml|styles\.xml|META-INF\/manifest\.xml|ObjectReplacements\/.+|.+\.(png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf))$/i;
+/** The parts we read, embedded objects (a formula is one) and pictures: programs keep them in different folders, and stand-ins for embedded objects have no extension. */
+const neededPart = /^(content\.xml|styles\.xml|.+\/content\.xml|META-INF\/manifest\.xml|ObjectReplacements\/.+|.+\.(png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf))$/i;
 
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
   try {
@@ -141,6 +144,8 @@ interface ReadContext {
   waitingAnchors: string[];
   /** Where the last list is in blocks someone goes on after, and how many of them were looked at to find it. */
   readonly lastListIn: WeakMap<MutableBlock[], { readonly index: number; readonly count: number }>;
+  /** Each embedded object read so far, by its path: null for one that isn't a formula. */
+  readonly equations: Map<string, ReadEquation | null>;
   /** What is left of maxExpansion. */
   expansionLeft: number;
   /** How many tables the reader is inside (a table in a cell is one deeper). */
@@ -350,7 +355,9 @@ function readInto(flow: Flow, elements: readonly XmlElement[], place: Place, ctx
         break;
       }
       case "draw:frame":
-        for (const block of readFrame(element, place, ctx)) flow.push({ block, role: "block" });
+        // An equation is read as a paragraph with only it.
+        if (equationIn(element, ctx)) for (const line of readParagraph({ name: "text:p", attrs: {}, children: [element] }, place, ctx)) flow.push(line);
+        else for (const block of readFrame(element, place, ctx)) flow.push({ block, role: "block" });
         break;
       default:
         // Indexes, groups of shapes and shapes hold paragraphs of their own.
@@ -407,8 +414,10 @@ function readParagraph(element: XmlElement, place: Place, ctx: ReadContext): Lin
   let lines: Line[];
   if (segments.length === 1) {
     const content = normalizeInlines(segments[0] as Inline[]);
+    const equation = content.length === 1 && !isTextRun(content[0]!) && content[0]!.type === "math" && !paragraph.holdsInlineEquation ? content[0]!.attrs : undefined;
     const isRule = content.length === 0 && look.hasRule && role.kind !== "heading";
-    lines = [isRule ? { block: { id: ctx.createId(), type: "horizontal_rule" }, role: "block" } : { block: makeText(content), role: lineRole }];
+    if (equation && (role.kind === "paragraph" || role.kind === "quote")) lines = [{ block: { id: ctx.createId(), type: "math_block", attrs: { ...equation } }, role: lineRole }];
+    else lines = [isRule ? { block: { id: ctx.createId(), type: "horizontal_rule" }, role: "block" } : { block: makeText(content), role: lineRole }];
   } else {
     // Text is split around the pictures and boxes in it. A caption with a picture stays a paragraph, so the picture is kept.
     lines = segments.flatMap((segment): Line[] => {
@@ -422,7 +431,7 @@ function readParagraph(element: XmlElement, place: Place, ctx: ReadContext): Lin
   return lines;
 }
 
-const plainText = (content: readonly Inline[]): string => content.map((inline) => (isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "")).join("");
+const plainText = (content: readonly Inline[]): string => content.map((inline) => (isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : inline.type === "math" ? texOf(inline.attrs) : "")).join("");
 
 /** Code is plain text, with its line breaks as newlines. */
 function codeContent(content: readonly Inline[]): Inline[] {
@@ -437,6 +446,8 @@ class ParagraphReader {
   readonly #place: Place;
   readonly #ctx: ReadContext;
   holdsChart = false;
+  /** Whether an equation here was written as one in a line of text. */
+  holdsInlineEquation = false;
   /** ODF joins neighbouring white space into one space, and drops it at the start. */
   #dropsSpace = true;
 
@@ -510,7 +521,7 @@ class ParagraphReader {
         case "draw:frame":
           // The picture of a chart we wrote only draws the data table that follows it, so it is not read as an image.
           if (isChartPictureName(child.attrs["draw:name"])) this.holdsChart = true;
-          else this.#pushBlocks(readFrame(child, this.#place, ctx));
+          else this.#readFrame(child, marks);
           break;
         case "draw:a":
         case "draw:g":
@@ -523,6 +534,17 @@ class ParagraphReader {
           else this.read(child, look, link);
       }
     }
+  }
+
+  #readFrame(frame: XmlElement, marks: readonly Mark[]): void {
+    const equation = equationIn(frame, this.#ctx);
+    const blocks = equation && "tex" in equation ? [] : readFrame(frame, this.#place, this.#ctx);
+    // A formula we can't edit is best told by its picture, then by its text.
+    if (!equation || blocks.some(({ type }) => type === "image")) return this.#pushBlocks(blocks);
+    if ("tex" in equation) this.#push({ type: "math", attrs: { tex: equation.tex }, ...(marks.length > 0 ? { marks } : {}) });
+    else this.#pushText(equation.text, [...marks.filter(({ type }) => type !== "code"), { type: "code" }]);
+    this.holdsInlineEquation ||= isInlineEquationName(frame.attrs["draw:name"]);
+    this.#dropsSpace = false;
   }
 
   /** The pronunciation written above some text goes after it, in brackets. */
@@ -634,6 +656,21 @@ function readFrame(frame: XmlElement, place: Place, ctx: ReadContext): MutableBl
   }
   // What can't be shown is told by its description.
   return alt === undefined ? [] : [textBlock("paragraph", [{ text: alt }], ctx)];
+}
+
+/** The formula a frame holds, or null. */
+function equationIn(frame: XmlElement, ctx: ReadContext): ReadEquation | null {
+  const href = firstChild(frame, "draw:object")?.attrs["xlink:href"];
+  if (!href || /^[a-z]+:/i.test(href)) return null;
+  const path = `${packagePath(href).replace(/\/$/, "")}/content.xml`;
+  let equation = ctx.equations.get(path);
+  if (equation === undefined) {
+    const bytes = ctx.files.get(path);
+    const description = firstChild(frame, "svg:desc");
+    equation = bytes ? readEquation(bytes, description ? textOf(description) : "") : null;
+    ctx.equations.set(path, equation);
+  } else if (equation) expand("tex" in equation ? equation.tex.length : equation.text.length, ctx);
+  return equation;
 }
 
 /** `./Pictures/my%20image.png` names the zip entry `Pictures/my image.png`. */
