@@ -1,7 +1,6 @@
 // <molat-editor> on each example backend in examples/backends, on the page examples/backends/editor describes.
 // ?backend=local works by itself. The others need their server, which e2e/backends.spec.ts starts.
 import { isBackendError, type Backend, type Identity } from "@molat/backend";
-import { createMolatBackend } from "@molat/backend-molat";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { Doc } from "@molat/engine";
@@ -42,7 +41,7 @@ const page: GitHubPage = {
   history: document.querySelector("molat-history-panel")!,
 };
 
-function backendOf(kind: string): Backend {
+async function backendOf(kind: string): Promise<Backend> {
   const connection = { baseUrl: "/molat", token: identity.token! };
   if (kind === "rest") return { identity, documents: createRestDocumentStore(connection) };
   if (kind === "rest-sse") {
@@ -57,6 +56,8 @@ function backendOf(kind: string): Backend {
   if (kind === "molat") {
     // A real app asks its own server for the token.
     const token = async (): Promise<string> => sessionStorage.getItem("credential")!;
+    // With import(), as in main.ts: the two pages share this code.
+    const { createMolatBackend } = await import("@molat/backend-molat");
     return createMolatBackend({ url: query.get("endpoint")!, identity: { ...identity, token } });
   }
   return { identity };
@@ -101,7 +102,7 @@ async function openRepository(): ReturnType<typeof openGitHubPage> {
 
 page.editor.viewOptions = { input };
 document.getElementById("backend")!.textContent = kind;
-const opening = kind === "github" ? openRepository() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
+const opening = kind === "github" ? openRepository() : backendOf(kind).then((backend) => openPage(backend, documentId, page, { starter, saveAfterMs: 200 }));
 opening.then(
   (opened) => void (window.closeDocument = () => opened.close()),
   (error: unknown) => void (page.status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`),

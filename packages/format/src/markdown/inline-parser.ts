@@ -7,13 +7,13 @@
 //
 // The delimiter and bracket handling follows commonmark.js (lib/inlines.js, BSD-2-Clause,
 // Copyright (c) 2014 John MacFarlane); see packages/format/NOTICE.md.
-import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type Definition } from "./block-parser.ts";
+import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type LinkDefinitions } from "./block-parser.ts";
 import { isAsciiPunctuation, readCharacterReference } from "./character-references.ts";
 import { mathSpansIn, type Stretch } from "./math-span.ts";
 import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
-  readonly definitions: ReadonlyMap<string, Definition>;
+  readonly definitions: LinkDefinitions;
   /** A reference link's label as the input wrote it, when the text was rewritten before it was given here. */
   readonly labelAsWritten?: ((label: string) => string) | undefined;
   /** Reads `*`, `_` and `~` as plain text. */

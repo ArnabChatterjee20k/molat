@@ -130,6 +130,8 @@ export class MolatToolbar extends EditorElement {
       ${tooltipHtml(tooltipId)}
     `);
     connectTooltip(this, tooltipId, { ...toolbarHints, suggest: suggestHint });
+    // In a row that scrolls, the browser leaves a button that is only partly in view where it is. By keyboard only: a press must not move what it is on.
+    this.addEventListener("focusin", ({ target }) => (target as Element).matches(":focus-visible") && (target as Element).scrollIntoView({ block: "nearest", inline: "nearest" }));
 
     // The toggle stays controlled, like the mark toggles: it presses once the editor reports the mode.
     this.addEventListener(

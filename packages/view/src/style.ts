@@ -94,7 +94,8 @@ const CSS = `
 :where(.molat-view blockquote) { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
-.molat-view .molat-table col:not([style*="width"]) { min-width: 5.5em; }
+/* Room to type in an empty cell. Not on a slide, on paper or for a reader, where a wide table would be cut off. */
+@media screen { .molat-view[role="textbox"]:not([aria-readonly]) .molat-table col:not([style*="width"]) { min-width: 5.5em; } }
 .molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
 .molat-view .molat-table [hidden] { display: none !important; }
 .molat-view[role="textbox"]:not([aria-readonly]) .molat-table [data-molat-gap] { cursor: text; }
