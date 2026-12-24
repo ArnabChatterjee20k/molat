@@ -1,6 +1,7 @@
 // Importing this module registers every element.
 export { CHART_EDIT_EVENT, MolatChart } from "./chart.ts";
 export { MolatChartPanel, specForType } from "./chart-panel.ts";
+export { MolatBranchBar, type DocumentBranch, type ProposedChanges } from "./branch-bar.ts";
 export { MolatBubbleMenu } from "./bubble-menu.ts";
 export {
   DEFAULT_DOC_CHANGE_DELAY,

@@ -124,7 +124,7 @@
         <li>An agent as a co-author: it drafts into the document live, as its own collaborator, while you keep typing.</li>
         <li>Every edit attributed: the agent's blocks name its model and run, yours name you.</li>
         <li>Suggestions you accept or reject one by one, or all of one kind.</li>
-        <li>Undo per actor: your undo takes back only your own edits.</li>
+        <li>Undo per actor: your undo takes back your own edits, and a suggestion you have just asked for.</li>
       </ul>
       <div class="row">
         <button type="button" class="molat-button primary" id="try-it">Try it with the demo model</button>
@@ -162,6 +162,7 @@
         <molat-find-bar id="find-bar"></molat-find-bar>
         <div class="document">
           <molat-editor id="editor" aria-label="Document"></molat-editor>
+          <molat-slash-menu id="slash-menu" surface="editor"></molat-slash-menu>
           <molat-table-menu id="table-menu"></molat-table-menu>
           <molat-block-menu id="block-menu"></molat-block-menu>
           <molat-math-popover id="math-popover"></molat-math-popover>

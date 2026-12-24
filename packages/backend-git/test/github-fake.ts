@@ -195,7 +195,9 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     if (rest === "/commits" && request.method === "GET") {
       const wanted = query.get("path");
       const limit = Number(query.get("per_page") ?? "30");
-      const listed = branches.get(query.get("sha") ?? branch)?.commits;
+      const ref = query.get("sha") ?? branch;
+      const on = [...branches.values()].find((each) => each.commits.some((entry) => entry.sha === ref))?.commits;
+      const listed = branches.get(ref)?.commits ?? on?.slice(on.findIndex((entry) => entry.sha === ref));
       if (listed === undefined) return jsonResponse(404, { message: "Not Found" });
       const touched = listed.filter((entry) => wanted === null || entry.path === wanted).slice(0, limit);
       return jsonResponse(

@@ -3,6 +3,7 @@ import type { Block, Inline, TableGrid } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
 import { texOf } from "@molat/engine/math";
 import { emuPerPixel, maxImageHeight, maxImageWidth } from "./docx/conventions.ts";
+import { escapeText } from "./xml.ts";
 
 export function headingLevel(block: Pick<Block, "attrs">): number {
   const level = block.attrs?.level;
@@ -74,3 +75,9 @@ export function columnTwips(grid: TableGrid): number[] {
   return own.map((width) => width ?? share);
 }
 
+/** What is written for an image that can't be: its alt text, or "Image" without one, so the reader knows one was there. Empty for an image with no picture. */
+export function pictureName(image: Block): string {
+  const { src, alt } = image.attrs ?? {};
+  const label = typeof alt === "string" && escapeText(alt).trim() ? alt.replace(/\s+/g, " ").trim() : "";
+  return label || (src ? "Image" : "");
+}

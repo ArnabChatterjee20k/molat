@@ -6,6 +6,7 @@ import type { Schema } from "./create-schema.ts";
 import { blockCommands, schemaWithBlocks } from "./custom-block.ts";
 import type { BlockCommand, BlockDefinition } from "./custom-block.ts";
 import { defaultSchemaSpec } from "./default-schema.ts";
+import { actorKey, adoptSteps, nextStep } from "./history.ts";
 import { findBlock } from "./doc-index.ts";
 import type { EditorChange, EditorController, Rect, RunOptions } from "./editor-state.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
@@ -31,6 +32,12 @@ export interface EditorOptions {
   readonly now?: () => number;
 }
 
+/**
+ * How many logged changes one undo or redo may look through again to get past steps with nothing left in the
+ * document (about a quarter of a second): each such step looks through all that came after it.
+ */
+const EMPTY_STEPS_LIMIT = 35_000;
+
 /** A headless editor: an EditorController over an EditorState, with no DOM. */
 export interface Editor extends EditorController {
   readonly state: EditorState;
@@ -42,6 +49,12 @@ export interface Editor extends EditorController {
    * any other change, with `isRemote`.
    */
   applyRemote(transaction: Transaction): Result<Transaction>;
+  /**
+   * Makes what `from` did since the history was `since` long (`state.history.length`) one undo step of this editor's own
+   * actor: for a change the person asked an agent for, once it is finished. The edits stay `from`'s. Returns false, and
+   * changes nothing, when there is none or anyone else edited after its first step.
+   */
+  adoptSteps(from: Actor, since: number): boolean;
   /**
    * Repairs the tables whose cells concurrent edits or an outside merge left hidden, so their text can
    * be reached, as a change by `system:table-repair` that undo leaves alone. Changes nothing, and tells
@@ -207,19 +220,27 @@ export function createEditor(options: EditorOptions = {}): Editor {
       commit(previous, withLateText(result.value, options));
       return ok();
     }
-    const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
-    if (!result.ok) {
-      // A step that no longer applies, or that would bring back what the document can't have now (bold in
-      // what became code), is dropped: kept, it would block every step before it.
-      // One that was only too much work still applies: it stays, and the steps before it go first (#833).
-      if ((name === "undo" || name === "redo") && ["undo_conflict", "redo_conflict", "schema_violation"].includes(result.error.code)) {
+    const attempt = () => runCommand(state, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
+    let result = attempt();
+    if (!result.ok && (name === "undo" || name === "redo")) {
+      let isDropped = false;
+      let looksLeft = EMPTY_STEPS_LIMIT;
+      while (!result.ok && ["undo_conflict", "redo_conflict", "schema_violation"].includes(result.error.code)) {
+        // A step that no longer applies, or that would bring back what the document can't have now (bold in
+        // what became code), is dropped: kept, it would block every step before it.
+        // One that was only too much work still applies: it stays, and the steps before it go first (#833).
         const cause = result.error.details?.cause as MolatError | undefined;
         state = (cause?.code === "too_complex" ? setHistoryStepAside : discardHistoryStep)(state, actor, name);
-        // Nothing left to undo or redo: listeners hear it as a change with no edit, so a toolbar can follow.
-        if (!canRunCommand(state, name, undefined, actor)) announce();
+        isDropped = true;
+        // When nothing of it is left, there was nothing to take back: this press goes on to the step before it (#1287).
+        const next = nextStep(state.history, actor, name);
+        if (cause?.details?.isNothingLeft !== true || (next && (looksLeft -= state.history.length - next.end) < 0)) break;
+        result = attempt();
       }
-      return result;
+      // Nothing left to undo or redo: listeners hear it as a change with no edit, so a toolbar can follow.
+      if (!result.ok && isDropped && !canRunCommand(state, name, undefined, actor)) announce();
     }
+    if (!result.ok) return result;
     keepTypingRun(mode, result.value.state.doc);
     commit(previous, withLateText(result.value, options));
     return ok();
@@ -297,6 +318,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
     },
     applyRemote(transaction: Transaction): Result<Transaction> {
       return applyFrom("remote", transaction);
+    },
+    adoptSteps(from: Actor, since: number): boolean {
+      const history = actorKey(from) === actorKey(actor) ? null : adoptSteps(state.history, from, actor, since);
+      if (!history) return false;
+      state = { ...state, history };
+      // Listeners hear it as a change with no edit, so a toolbar can follow.
+      return announce().ok;
     },
     repairTables(): Result {
       const previous = state;
