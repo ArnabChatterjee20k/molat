@@ -104,8 +104,11 @@ export interface GitHubDocumentStore extends DocumentStore {
   /**
    * Makes the store's branch where the branch `from` is now, so documents can be opened and saved on it. A branch that is
    * there already is left as it is, and `isNew` is false. `not-found` when there is no branch `from`.
+   *
+   * With `opened`, a new branch starts where `from` last had the document at that version, so a save on that version goes in
+   * whatever others changed on `from` since. It starts where `from` is now when its last 100 commits to the document don't have it.
    */
-  startBranch(from: string): Promise<{ readonly isNew: boolean }>;
+  startBranch(from: string, opened?: { readonly documentId: string; readonly version: string }): Promise<{ readonly isNew: boolean }>;
   /**
    * Asks to merge the store's branch into the branch `into`, after the saves already on their way. If that is asked in an
    * open pull request, that one is returned as it is. `invalid` when the store's branch has no commit that `into` doesn't
@@ -130,6 +133,9 @@ const accessWaitMs = 1_500;
 /** The longest title and text GitHub takes for a pull request, in characters. */
 const maxPullRequestTitle = 256;
 const maxPullRequestBody = 65_536;
+/** What GitHub's 409 says when a rule of the branch, not another version of the file, refuses a commit. */
+const branchRule = /rule violation|through a pull request|protected branch|approving review|status check/i;
+const branchRuleProblem = "a rule of the repository doesn't allow commits to this branch (409)";
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ownerOrRepoName = /^[A-Za-z0-9_.-]{1,100}$/;
 /** How the token of a GitHub App installation starts. */
@@ -394,6 +400,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       case 410:
         return new BackendError("not-found", "GitHub has no such repository, branch or file, or the token can't see it (404)");
       case 409:
+        if (isSave && branchRule.test(message)) return new BackendError("forbidden", branchRuleProblem);
         return new BackendError("conflict", "the document changed since it was loaded (409)");
       case 413:
         return new BackendError("too-large", "GitHub refused the content as too large (413)");
@@ -686,7 +693,8 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
         body: { message, content: base64Of(bytes), branch, author: { name: author.name, email: author.email }, ...(existing === null ? {} : { sha: existing.sha }) },
       });
     } catch (error) {
-      if (isBackendError(error) && error.kind === "forbidden") rememberAccess(true);
+      // Refused by a rule of the branch, the user may still write to the repository: the next save finds out again.
+      if (isBackendError(error) && error.kind === "forbidden" && error.message !== branchRuleProblem) rememberAccess(true);
       if (!(isBackendError(error) && error.kind === "conflict")) throw error;
       // GitHub also answers 409 when only the branch moved (a commit to another file). If this file is as it was, the save wasn't
       // in conflict: it is `unavailable` with a short wait, and the caller sends it again. The store doesn't retry by itself.
@@ -805,11 +813,31 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     if (name === branch) throw new BackendError("invalid", "the other branch is the store's own");
   }
 
-  async function startBranch(from: string): Promise<{ readonly isNew: boolean }> {
+  /** The id of the document's file in a commit, or null when it has none. */
+  async function fileIdAt(path: string, commit: string): Promise<unknown> {
+    const { json } = await send({ method: "GET", path, query: { ref: commit }, allowsNotFound: true });
+    return isRecord(json) ? field(json, "sha") : null;
+  }
+
+  /** The newest commit up to `newest` in which the document is at `version`, or `newest` when none is found. */
+  async function commitWithVersion(newest: string, { documentId, version }: { readonly documentId: string; readonly version: string }): Promise<string> {
+    const { segments, path } = filePath(documentId);
+    if ((await fileIdAt(path, newest)) === version) return newest;
+    const { json } = await send({ method: "GET", path: `${repositoryPath}/commits`, query: { sha: newest, path: segments.join("/"), per_page: String(maxHistoryEntries) } });
+    if (!Array.isArray(json)) throw badAnswer("no list of commits");
+    for (const item of json.slice(0, maxHistoryEntries) as unknown[]) {
+      const commit = isRecord(item) ? field(item, "sha") : undefined;
+      if (typeof commit === "string" && objectId.test(commit) && commit !== newest && (await fileIdAt(path, commit)) === version) return commit;
+    }
+    return newest;
+  }
+
+  async function startBranch(from: string, opened?: { readonly documentId: string; readonly version: string }): Promise<{ readonly isNew: boolean }> {
     assertOtherBranch(from);
     if ((await commitOfBranch(branch)) !== null) return { isNew: false };
-    const commit = await commitOfBranch(from);
-    if (commit === null) throw new BackendError("not-found", "GitHub has no branch to start from by that name, or the token can't see it (404)");
+    const newest = await commitOfBranch(from);
+    if (newest === null) throw new BackendError("not-found", "GitHub has no branch to start from by that name, or the token can't see it (404)");
+    const commit = opened ? await commitWithVersion(newest, opened) : newest;
     try {
       await send({ method: "POST", path: `${repositoryPath}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: commit }, refusedBecause: "GitHub didn't make the branch: a branch with the name of one of its folders may exist, or a rule of the repository forbids it" });
     } catch (error) {
@@ -894,7 +922,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
           return write(documentId, old.doc, baseVersion, { subject: singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`), replaces: true });
         }),
       ),
-    startBranch: (from) => asBackendError(() => inSaveOrder(() => startBranch(from))),
+    startBranch: (from, opened) => asBackendError(() => inSaveOrder(() => startBranch(from, opened))),
     openPullRequest: (into, text) => asBackendError(() => inSaveOrder(() => openPullRequest(into, text))),
   };
 }
