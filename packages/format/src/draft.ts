@@ -167,7 +167,7 @@ const columnToken = /^#(\d+)$/;
  * Checks that tables nest at most `maxTableNesting` deep, and turns each cell's `column` into the
  * index of its column in its table (`#0`, `#1`, …): readers that don't know the columns' ids write
  * it that way, and one that does names the id the column was written with. A name that matches no
- * column is left as it is. Explicit stack, linear.
+ * column is left as it is. Rows without cells go (see dropEmptyRows). Explicit stack, linear.
  */
 function anchorTableCells(drafts: readonly Draft[]): void {
   const stack: { draft: Draft; tables: number; columns: ReadonlyMap<string, number> | undefined }[] = drafts.map((draft) => ({ draft, tables: 0, columns: undefined }));
@@ -188,6 +188,7 @@ function anchorTableCells(drafts: readonly Draft[]): void {
         index++;
       }
       inner = written;
+      dropEmptyRows(draft);
     } else if (inner && cellTypes.has(draft.type)) {
       const column = draft.attrs?.column;
       const index = typeof column === "string" && !columnToken.test(column) ? inner.get(column) : undefined;
@@ -196,6 +197,29 @@ function anchorTableCells(drafts: readonly Draft[]): void {
     // Only a cell, or a block that holds others, has anything to check.
     for (const child of draft.children ?? []) if (child.children || cellTypes.has(child.type)) stack.push({ draft: child, tables: depth, columns: inner });
   }
+}
+
+/**
+ * Takes the rows without cells out of a table, as the engine refuses them, and makes each cell that spans one shorter by it,
+ * so the rows below stay where they are. Such a row is one whose every slot a merged cell from above covers. Linear.
+ */
+function dropEmptyRows(table: Draft): void {
+  const rows = (table.children ?? []).filter((child) => child.type === "table_row");
+  /** How many of the rows before each one are empty, and of all rows at the end. */
+  const emptyBefore = [0];
+  for (const row of rows) emptyBefore.push(emptyBefore.at(-1)! + (row.children?.length || row.content?.length ? 0 : 1));
+  const empty = emptyBefore.at(-1)!;
+  if (empty === 0 || empty === rows.length) return;
+  rows.forEach((row, r) => {
+    for (const cell of row.children ?? []) {
+      const rowspan = cell.attrs?.rowspan;
+      if (!cellTypes.has(cell.type) || !Number.isInteger(rowspan)) continue;
+      const lost = emptyBefore[Math.min(rows.length, r + (rowspan as number))]! - emptyBefore[r + 1]!;
+      if (lost > 0) cell.attrs = { ...cell.attrs, rowspan: (rowspan as number) - lost };
+    }
+  });
+  let r = 0;
+  table.children = table.children!.filter((child) => child.type !== "table_row" || emptyBefore[++r] === emptyBefore[r - 1]);
 }
 
 /**

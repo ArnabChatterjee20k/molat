@@ -1,8 +1,8 @@
 import { createEditor } from "@molat/engine";
-import type { Attrs, Block, Doc, Editor } from "@molat/engine";
+import type { Attrs, Block, Doc, Editor, JsonValue } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, SAMPLE_CSV, writeCsv } from "../src/index.ts";
+import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, SAMPLE_CSV, writeCsv } from "../src/index.ts";
 import { monthlyCsv } from "./fixtures.ts";
 
 const user = { kind: "user", id: "local" } as const;
@@ -228,5 +228,24 @@ describe("worst-case chart data", () => {
     };
     run(); // warm-up
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("undo after someone else changed the same chart (#1147)", () => {
+  const byMonth = { spec: { version: 1, type: "column", x: "Month", y: ["Sales"] }, csv: "Month,Sales\nMay,1\nJune,2" };
+  it.each([
+    ["corrected a number", { ...byMonth, csv: "Month,Sales\nMay,1\nJune,3" }],
+    ["changed its type", { ...byMonth, spec: { ...byMonth.spec, type: "line" } }],
+  ])("the chart still draws when they %s", (_, attrs) => {
+    const editor = editorWith({ blocks: [chart("c")] });
+    expect(editor.run("updateChart", { blockId: "c", ...byMonth }).ok).toBe(true);
+    expect(editor.applyRemote({ ops: [{ type: "set_block", blockId: "c", attrs }], actor: { kind: "system", id: "sync" }, addToHistory: false }).ok).toBe(true);
+    const before = editor.doc.blocks[0]!.attrs!;
+    for (const command of ["undo", "redo"] as const) {
+      expect(editor.run(command).ok).toBe(true);
+      const { spec, csv } = editor.doc.blocks[0]!.attrs as { spec: JsonValue; csv: string };
+      expect({ spec, csv }).toEqual(before);
+      expect(() => renderChart(readCsv(csv), spec)).not.toThrow();
+    }
   });
 });
