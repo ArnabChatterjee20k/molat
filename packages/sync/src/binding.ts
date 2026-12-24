@@ -525,7 +525,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   let remnantOwners: ReadonlyMap<string, BlockId> = new Map();
   /** The segment holding a block's content: the one its entry names. */
   const segmentOf = (id: BlockId): Located | undefined => {
-    const remnant = remnants.get(id);
+    const remnant = remnants.size === 0 ? undefined : remnants.get(id);
     if (remnant !== undefined) {
       const shared = sharedTexts.get(remnant.text);
       const segment = shared?.segments.segmentOf(remnant.token);
@@ -550,7 +550,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const ownerOf = ({ boundary }: Segment): BlockId | undefined => {
     if (boundary === null) return undefined;
     const owner = guests.get(boundary.token) ?? boundary.block;
-    return places.get(owner)?.token === boundary.token ? owner : (remnantOwners.get(boundary.token) ?? owner);
+    return remnantOwners.size === 0 || places.get(owner)?.token === boundary.token ? owner : (remnantOwners.get(boundary.token) ?? owner);
   };
   /** Whether the block a segment belongs to names it (otherwise no block shows it). */
   const isLive = (segment: Segment): boolean => segment.boundary !== null && (places.get(ownerOf(segment)!)?.token === segment.boundary.token || remnants.has(ownerOf(segment)!));
