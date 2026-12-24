@@ -611,3 +611,14 @@ test("on a phone the picture and its handles stay in the column", async ({ page 
   await page.keyboard.press("Escape");
   expect(await attrsIn(page)).toMatchObject({ width: 320 });
 });
+
+test("Alt+F10 right after a picture is selected opens its menu, before the button is drawn", async ({ page }) => {
+  // A busy page draws late: from here on, a frame takes half a second.
+  await page.evaluate(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (run) => window.setTimeout(() => frame(run), 500);
+  });
+  await picture(page).click();
+  await page.keyboard.press("Alt+F10");
+  await expect(page.getByRole("menuitem", { name: "Edit caption" })).toBeVisible();
+});

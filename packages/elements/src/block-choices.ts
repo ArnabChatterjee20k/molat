@@ -141,7 +141,6 @@ export const slashChoices: readonly BlockChoice[] = [
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
-  inserted("table_of_contents", "Table of contents", "≡", ["toc", "contents", "outline", "headings", "index"]),
   {
     ...inserted("image", "Image", "▣", ["picture", "photo", "img"]),
     input: { name: "src", label: "Paste an image link" },
@@ -163,6 +162,8 @@ export const slashChoices: readonly BlockChoice[] = [
     command: "insertTable",
     args: { rows: 3, columns: 3, headerRow: true },
   },
+  // After Table, which "/table" is for, as the table is after the columns, for "/columns".
+  inserted("table_of_contents", "Table of contents", "≡", ["toc", "contents", "outline", "headings", "index"]),
   // Chosen in the slash menu, these open the equation field; the args stand in for what is typed there.
   { ...inserted("math_block", "Equation", "∑", ["math", "formula", "latex", "tex", "block equation"]), args: { type: "math_block", attrs: { tex: "x" } } },
   { ...inserted("math", "Inline equation", "x²", ["math", "formula", "latex", "tex"]), args: { type: "math", attrs: { tex: "x" } } },

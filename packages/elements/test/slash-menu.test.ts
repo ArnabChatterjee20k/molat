@@ -63,7 +63,6 @@ describe("<molat-slash-menu>", () => {
       "ordered_list",
       "task_list",
       "horizontal_rule",
-      "table_of_contents",
       "image",
       "video_player",
       "audio_player",
@@ -71,6 +70,7 @@ describe("<molat-slash-menu>", () => {
       "columns-2",
       "columns-3",
       "table",
+      "table_of_contents",
       "math_block",
       "math",
     ]);
