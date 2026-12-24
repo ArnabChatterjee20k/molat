@@ -112,6 +112,7 @@ import {
   isGone,
   isJoinedByTextAfter,
   isOwnSuggestion,
+  isStruck,
   joinHost,
   joinsFormerPlace,
   keepText,
@@ -1286,7 +1287,53 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", i
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
+  const isSeveralLines = lineOf(d, from.blockId) !== lineOf(d, to.blockId);
   deleteRange(d, from, to, isExplicit, removesUnknown);
+  if (isExplicit && isSeveralLines) startOver(d);
+}
+
+/** The text block that starts the line `id` is in: another one only while it is suggested to join that. */
+function lineOf(d: Draft, id: BlockId): BlockId {
+  return d.suggest ? joinHost(view(d), block(d, id))?.id ?? id : id;
+}
+
+/**
+ * When deleting several lines left nothing but an empty one, makes that a plain one on its own: what is written next is no
+ * title or list item. The block stays the same one, so what someone else types in it stays too.
+ */
+function startOver(d: Draft): void {
+  const id = onlyEmptyLine(d);
+  if (id === null) return;
+  const { type, attrs, content, suggestion } = block(d, id);
+  const root = view(d).doc.blocks[0]!;
+  if (parentOf(d, id) !== null) {
+    // While suggesting, the list stays until the suggestion is accepted.
+    if (d.suggest) return;
+    step(d, { type: "move_block", blockId: id, parentId: null, index: 0 });
+    step(d, { type: "remove_block", blockId: root.id });
+  }
+  const blockType = d.state.schema.defaultBlock;
+  if (type === blockType && !attrs) return;
+  // Someone else's suggestion about the line comes first, and so does formatting that a rejection couldn't bring back.
+  if (d.suggest && ((suggestion && !isOwnSuggestion(suggestion, d.suggest.actor)) || !fitsType(d, content!, specOf(d, blockType)!))) return;
+  step(d, { type: "set_block", blockId: id, blockType, attrs: {} });
+}
+
+/** The line that is all there is in the document, when that is empty; suggested deletions count as done. */
+function onlyEmptyLine(d: Draft): BlockId | null {
+  let line: BlockId | null = null;
+  let next = view(d).doc.blocks[0];
+  while (next) {
+    if (d.suggest && isGone(next)) {
+      next = nextBlock(view(d), next.id, true);
+      continue;
+    }
+    const isText = specOf(d, next.type)?.kind === "text" && !isTableStructureType(next.type);
+    if (isText ? (line !== null && !(d.suggest && next.suggestion?.kind === "join")) || (d.suggest ? !next.content!.every(isStruck) : next.content!.length > 0) : !next.children || next.type === "table" || next.type === COLUMNS || !specOf(d, next.type)) return null;
+    if (isText) line ??= next.id;
+    next = nextBlock(view(d), next.id);
+  }
+  return line;
 }
 
 /**
