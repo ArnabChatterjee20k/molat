@@ -303,7 +303,8 @@ describe("PDF tables: rows taller than a page (#871)", () => {
   });
 
   it("refuse a document whose narrow columns would take more pages than an export writes, in time", async () => {
-    const wide = table(Array.from({ length: 1_000 }, () => null), [{ cells: [{ column: 0, blocks: [p(text("word ".repeat(60_000)))] }] }]);
+    // The text is set smaller in a table this wide, so it takes more of it to fill the pages.
+    const wide = table(Array.from({ length: 1_000 }, () => null), [{ cells: [{ column: 0, blocks: [p(text("word ".repeat(72_000)))] }] }]);
     let error: unknown;
     const run = () => {
       try {

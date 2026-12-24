@@ -5,7 +5,10 @@ import type { Doc, Editor } from "@molat/engine";
 export type FileFormat = "docx" | "pdf" | "odt" | "epub";
 
 export async function documentFile(format: FileFormat, doc: Doc): Promise<Blob> {
-  if (format === "pdf") return file(await (await import("@molat/pdf")).exportPdf(doc, { loadImage: loadPixels }), "application/pdf");
+  if (format === "pdf") {
+    const [{ exportPdf }, fonts] = await Promise.all([import("@molat/pdf"), import("./pdf-fonts.ts").then(({ loadPdfFonts }) => loadPdfFonts())]);
+    return file(await exportPdf(doc, { loadImage: loadPixels, fonts, footer: "{page} / {pages}" }), "application/pdf");
+  }
   const { exportDocx, exportEpub, exportOdt } = await import("@molat/convert");
   if (format === "docx") return file(await exportDocx(doc, { loadImage: loadPixels }), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   if (format === "odt") return file(await exportOdt(doc, { loadImage: loadPixels }), "application/vnd.oasis.opendocument.text");

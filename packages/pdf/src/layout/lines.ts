@@ -19,6 +19,9 @@ export interface TextBlockStyle {
   readonly wrap: "words" | "anywhere";
 }
 
+/** Where lines stand in the width they have. */
+export type LineAlign = "left" | "center" | "right";
+
 /** One laid-out line. Paint and link positions are relative to the line's top; x is absolute on the page. */
 export interface TextLine {
   readonly height: number;
@@ -70,9 +73,26 @@ export function plainText(content: readonly Inline[]): string {
   return content.map(inlineText).join("").replace(/\s+/g, " ").trim();
 }
 
-export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x: number, width: number, fonts: FontSet): TextLine[] {
+/** The width of the longest part of a text that a line can't break in. */
+export function longestWordWidth(content: readonly Inline[], style: TextBlockStyle, fonts: FontSet): number {
+  let longest = 0;
+  let word = 0;
+  for (const glyph of shape(content, style, fonts)) {
+    if (!glyph.isSpace) word += glyph.width;
+    longest = Math.max(longest, word);
+    if (glyph.breaksAfter) word = 0;
+  }
+  return longest;
+}
+
+export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x: number, width: number, fonts: FontSet, align: LineAlign = "left"): TextLine[] {
   const glyphs = shape(content, style, fonts);
   const lines: TextLine[] = [];
+  const addLine = (start: number, end: number, isWrapped = false): void => {
+    const line = buildLine(glyphs, start, end, style, x, isWrapped);
+    const room = align === "left" ? 0 : Math.max(0, width - line.width);
+    lines.push(room > 0 ? buildLine(glyphs, start, end, style, x + (align === "center" ? room / 2 : room), isWrapped) : line);
+  };
   let lineStart = 0;
   let lineWidth = 0;
   let lastBreak = -1;
@@ -80,7 +100,7 @@ export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x
   while (i < glyphs.length) {
     const glyph = glyphs[i]!;
     if (glyph.isHardBreak) {
-      lines.push(buildLine(glyphs, lineStart, i, style, x));
+      addLine(lineStart, i);
       i++;
       lineStart = i;
       lineWidth = 0;
@@ -89,7 +109,7 @@ export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x
     }
     if (!glyph.isSpace && i > lineStart && lineWidth + glyph.width > width + 0.001) {
       const end = lastBreak > lineStart ? lastBreak : i;
-      lines.push(buildLine(glyphs, lineStart, end, style, x, true));
+      addLine(lineStart, end, true);
       lineStart = end;
       lineWidth = 0;
       lastBreak = -1;
@@ -103,7 +123,7 @@ export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x
   }
   // The last line, or the only one of an empty block; a block ending in a hard break ends with an empty line.
   if (lineStart < glyphs.length || lines.length === 0 || glyphs[glyphs.length - 1]?.isHardBreak) {
-    lines.push(buildLine(glyphs, lineStart, glyphs.length, style, x));
+    addLine(lineStart, glyphs.length);
   }
   return lines;
 }

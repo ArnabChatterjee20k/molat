@@ -1,3 +1,4 @@
+import { readPdf } from "../../../packages/pdf/test/read-pdf.ts";
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
@@ -669,6 +670,28 @@ test("a picture without a size keeps its shape in each file, and a damaged one l
   expect(odt).toContain(">alt of broken</text:p>");
   expect(word.match(/<w:drawing>/g)).toHaveLength(1);
   expect(word).toContain("alt of broken");
+});
+
+test("the PDF has every letter, right-aligned numbers in one piece, and page numbers", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const cell = (id: string, column: string, text: string) => ({ id, type: "table_cell", attrs: { column, colspan: 1, rowspan: 1 }, children: [{ id: `${id}-text`, type: "paragraph", content: [{ text }] }] });
+    const names = Array.from({ length: 10 }, (_, i) => `letters-column${i}`);
+    const table = {
+      id: "letters-table",
+      type: "table",
+      children: [
+        ...names.map((id) => ({ id, type: "table_column", attrs: { width: null, header: false, align: "right" } })),
+        { id: "letters-row", type: "table_row", attrs: { header: false }, children: names.map((column, i) => cell(`letters-cell${i}`, column, `${i},848,818`)) },
+      ],
+    };
+    const paragraph = { id: "letters", type: "paragraph", content: [{ text: "Łódź, Ώρα, Київ, 50 ≥ 40 → ★" }] };
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: paragraph }, { type: "insert_block", parentId: null, index: 1, block: table }], actor: editor.actor });
+  });
+  const { pageCount, pageTexts, text } = await readPdf(new Uint8Array((await downloaded(page, "PDF")).buffer));
+  expect(text).toContain("Łódź, Ώρα, Київ, 50 ≥ 40 → ★");
+  for (let i = 0; i < 10; i++) expect(text).toContain(`${i},848,818`);
+  expect(pageTexts[0]).toContain(`1 / ${pageCount}`);
 });
 
 test("the Download menu animates for a mouse and not for a key", async ({ page }) => {

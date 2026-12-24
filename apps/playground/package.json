@@ -33,6 +33,7 @@
     "yjs": "~13.6.9"
   },
   "devDependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
     "@playwright/test": "^1.66.0",
     "fflate": "^0.8.2",
     "vite": "^8.4.2"

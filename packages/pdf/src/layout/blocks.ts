@@ -4,7 +4,8 @@ import { mathBlockAsCode } from "@molat/engine/math";
 import { calloutTone, calloutTones, type GridCell, imageAlign, imageCaption, MAX_COLUMNS, mediaAsText, partsOfToggle, tableGrid, type TableGrid } from "@molat/engine";
 import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
-import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
+import { columnWidths, longestWordIn } from "./column-widths.ts";
+import { layoutLines, plainText, type LineAlign, type TextBlockStyle, type TextLine } from "./lines.ts";
 import type { LoadedChartFiles } from "@molat/charts";
 import { colors, shifted, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
 import { chartFallbackText, chartPaints, chartPicture, maxChartSvgLength, maxCharts } from "./chart.ts";
@@ -116,6 +117,8 @@ interface Place {
   readonly nesting: number;
   /** Text is set bold: in a table's header cells. */
   readonly isBold: boolean;
+  /** Where its lines stand: as a table's column says. */
+  readonly align?: LineAlign;
 }
 
 /** Nesting levels that indent and draw quote bars; deeper content sits at the last level, so work stays linear. */
@@ -174,6 +177,8 @@ const spacing = {
   cellPaddingY: 0.35,
   /** Narrowest a column is squeezed to. */
   minColumn: 2.5,
+  /** A table no taller than this part of a page isn't cut over two pages. */
+  uncutTable: 0.3,
   /** Space after a paragraph inside a cell. */
   cellParagraphAfter: 0.35,
   columnGap: 1.8,
@@ -345,7 +350,7 @@ function bodyStyle(place: Place, size: number): TextBlockStyle {
 }
 
 function lines(content: readonly Inline[], style: TextBlockStyle, place: Place, flow: Flow): TextLine[] {
-  return layoutLines(content, style, place.x, place.width, flow.input.fonts);
+  return layoutLines(content, style, place.x, place.width, flow.input.fonts, style.wrap === "anywhere" ? "left" : place.align);
 }
 
 interface FragmentInput {
@@ -605,25 +610,9 @@ export function checkTallRowPages(count: number): void {
 /** The most paints tall rows add to later pages of one document. Past it their pages have no repeated header, and only borders around cells with content. */
 const maxRepeatedPaints = 50_000;
 
-/** Column widths in points: the column's own width, or an equal share of the room the others leave. Squeezed to fit the place, but never below a floor. */
-function tableColumnWidths(grid: TableGrid, width: number, size: number): number[] {
-  const floor = spacing.minColumn * size;
-  const own = Array.from({ length: grid.columnCount }, (_, index): number | null => {
-    const given = grid.columns[index]?.attrs?.width;
-    return typeof given === "number" && Number.isFinite(given) && given > 0 ? given * pointsPerPixel : null;
-  });
-  const fixed = own.reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  const autoCount = own.filter((value) => value === null).length;
-  const share = autoCount > 0 ? Math.max(floor, (width - fixed) / autoCount) : 0;
-  let widths = own.map((value) => value ?? share);
-  const total = widths.reduce((sum, value) => sum + value, 0);
-  if (total > width) widths = widths.map((value) => Math.max(floor, (value * width) / total));
-  return widths;
-}
-
 /** Lays blocks out in a column of their own, no fragment taller than `room`: what a table cell or a column of a layout holds. */
-function stackWithin(blocks: readonly Block[], place: Place, room: number, flow: Flow, parent: StructNode, anchors: string[] = []): CellContent["items"] {
-  const inner: Flow = { ...flow, input: { ...flow.input, x: place.x, width: place.width, height: room }, fragments: [], gap: 0, keepNext: false, anchors };
+function stackWithin(blocks: readonly Block[], place: Place, room: number, flow: Flow, parent: StructNode, anchors: string[] = [], fontSize = flow.input.fontSize): CellContent["items"] {
+  const inner: Flow = { ...flow, input: { ...flow.input, fontSize, x: place.x, width: place.width, height: room }, fragments: [], gap: 0, keepNext: false, anchors };
   for (const block of blocks) layoutBlock(block, place, inner, parent);
   flow.quoteCount = inner.quoteCount;
   flow.chartCount = inner.chartCount;
@@ -677,40 +666,50 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
     return;
   }
   const grid = result.value;
-  const size = flow.input.fontSize;
+  const fullSize = flow.input.fontSize;
   const node = child(parent, "Table");
-  flow.gap = Math.max(flow.gap, spacing.tableBefore * size);
+  flow.gap = Math.max(flow.gap, spacing.tableBefore * fullSize);
 
   if (grid.caption) {
-    const style: TextBlockStyle = { ...bodyStyle(place, size * 0.95), italic: true, color: colors.muted };
+    const style: TextBlockStyle = { ...bodyStyle(place, fullSize * 0.95), italic: true, color: colors.muted };
     const captionNode = child(node, "Caption");
-    pushLines(flow, place, lines(grid.caption.content ?? [], style, place, flow), captionNode, { before: 0, after: spacing.captionAfter * size });
+    pushLines(flow, place, lines(grid.caption.content ?? [], style, place, flow), captionNode, { before: 0, after: spacing.captionAfter * fullSize });
     flow.keepNext = true;
   }
   if (grid.rows.length === 0 || grid.columnCount === 0) {
-    flow.gap = Math.max(flow.gap, spacing.tableAfter * size);
+    flow.gap = Math.max(flow.gap, spacing.tableAfter * fullSize);
     return;
   }
 
+  const isHeaderColumn = (column: number) => grid.columns[column]?.attrs?.header === true;
+  const isHeaderCell = (cell: GridCell) => grid.rows[cell.row]!.attrs?.header === true || isHeaderColumn(cell.column) || cell.block.type === "table_header";
+  const longestWords = Array.from({ length: grid.columnCount }, () => 0);
+  for (const cell of grid.cells) {
+    if (cell.colspan > 1) continue;
+    const longest = longestWordIn(cell.block.children ?? [], { ...bodyStyle(place, fullSize), bold: isHeaderCell(cell) }, flow.input.fonts);
+    // A hair more, so that rounding doesn't cut the word it was made for.
+    longestWords[cell.column] = Math.max(longestWords[cell.column]!, longest + spacing.cellPaddingX * fullSize * 2 + 0.01);
+  }
+  const { widths, scale } = columnWidths(grid, place.width, spacing.minColumn * fullSize, longestWords, fullSize, pointsPerPixel);
+  const size = fullSize * scale;
   const padX = spacing.cellPaddingX * size;
   const padY = spacing.cellPaddingY * size;
   const page = flow.input.height;
   // Nothing in a cell is taller than a page has room for inside the cell's padding.
   const cellRoom = Math.max(page - padY * 2, size * 10);
-  const widths = tableColumnWidths(grid, place.width, size);
   const columnX: number[] = [];
   let edge = place.x;
   for (const width of widths) {
     columnX.push(edge);
     edge += width;
   }
-  const isHeaderColumn = (column: number) => grid.columns[column]?.attrs?.header === true;
   const rowNodes = grid.rows.map(() => child(node, "TR"));
 
   // Cells, in row order, each laid out once in its own flow.
   const cellsByRow: CellContent[][] = grid.rows.map(() => []);
   for (const cell of grid.cells) {
-    const isHeader = grid.rows[cell.row]!.attrs?.header === true || isHeaderColumn(cell.column) || cell.block.type === "table_header";
+    const isHeader = isHeaderCell(cell);
+    const align = grid.columns[cell.column]?.attrs?.align;
     const cellNode = child(rowNodes[cell.row]!, isHeader ? "TH" : "TD");
     let cellWidth = 0;
     for (let column = cell.column; column < cell.column + cell.colspan; column++) cellWidth += widths[column]!;
@@ -725,8 +724,9 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       listDepth: 0,
       nesting: place.nesting + 1,
       isBold: isHeader,
+      align: align === "center" || align === "right" ? align : "left",
     };
-    const items = stackWithin(cell.block.children ?? [], cellPlace, cellRoom, flow, cellNode);
+    const items = stackWithin(cell.block.children ?? [], cellPlace, cellRoom, flow, cellNode, [], size);
     cellsByRow[cell.row]!.push({ cell, isHeader, x: columnX[cell.column]!, width: cellWidth, items });
   }
 
@@ -749,12 +749,14 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
   // Header rows are repeated only while they leave most of a page for the rows below them.
   const isRepeating = headerGroups > 0 && headerGroups < groups.length && headerHeight <= page * 0.4;
 
+  const isShort = wholeGroups.reduce((sum, group) => sum + group.height, 0) <= page * spacing.uncutTable;
+
   let repeatedHeader: RepeatedHeader | undefined;
   const headerFragments: Fragment[] = [];
   wholeGroups.forEach((whole, index) => {
     const isBody = index >= headerGroups;
-    // A body's first row stays with the header rows above it, and header rows stay together.
-    const keepWithPrevious = index > 0 && index <= headerGroups;
+    // A body's first row stays with the header rows above it, and header rows stay together. So do all rows of a short table.
+    const keepWithPrevious = index > 0 && (index <= headerGroups || isShort);
     if (whole.height > page - (isBody && isRepeating ? headerHeight : 0) + 0.001) {
       const group = rowGroups[index]!;
       const cells = group.rows.flat();
@@ -784,7 +786,7 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       if (index === headerGroups - 1 && isRepeating) repeatedHeader = { fragments: headerFragments.map(repeatedCopy), height: headerHeight };
     }
   });
-  flow.gap = spacing.tableAfter * size;
+  flow.gap = spacing.tableAfter * fullSize;
 }
 
 /** The fragments that draw a fragment of tall table rows, one page each. Null when `first` has no room for a start and isn't a whole page. */
@@ -824,6 +826,8 @@ function layoutList(list: Block, place: Place, flow: Flow, parent: StructNode): 
     paragraphAfter: spacing.listParagraphAfter * size,
     listDepth: place.listDepth + 1,
     nesting: place.nesting + 1,
+    // A marker stands beside its item's text, so the text stays at the left.
+    align: "left",
   };
   (list.children ?? []).forEach((item, index) => {
     const itemNode = child(node, "LI");
