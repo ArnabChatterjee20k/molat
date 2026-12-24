@@ -872,6 +872,57 @@ function repointSplits(d: Draft, from: BlockId, to: BlockId, splits: SplitsByOri
   }
 }
 
+/**
+ * Two people who split a block at the same moment both name that block as the one they split, and each can have made more
+ * splits on either side of the other's. Among all lines split off one block, points each at the line right before it instead,
+ * as when they had seen each other's, so that rejecting them puts the text back in its order (#1043). Only where two people's
+ * lines meet, and where it matters: one of the two is rejected, or the line stays and one before it is accepted.
+ */
+function chainSplits(d: Draft, pending: readonly SuggestedBlock[], splits: SplitsByOrigin, resolving: ReadonlySet<string>, accept: boolean): void {
+  const lines = pending.filter(({ kind, from }) => kind === "split" && from !== undefined);
+  const originOf = new Map(lines.map(({ blockId, from }) => [blockId, from!]));
+  const firstBlocks = new Map<BlockId, BlockId>();
+  /** The block that all splits up to this one lead back to. */
+  const firstBlockOf = (id: BlockId): BlockId => {
+    const passed = new Set<BlockId>();
+    let first = id;
+    while (!firstBlocks.has(first) && originOf.has(first) && !passed.has(first)) {
+      passed.add(first);
+      first = originOf.get(first)!;
+    }
+    first = firstBlocks.get(first) ?? first;
+    for (const each of passed) firstBlocks.set(each, first);
+    return first;
+  };
+  const shared = new Set<BlockId>();
+  for (const [origin, ids] of splits) if (ids.length > 1) shared.add(firstBlockOf(origin));
+  if (shared.size === 0) return;
+  const lastLines = new Map<BlockId, SuggestedBlock>();
+  /** First blocks with an accepted line so far: it is an ordinary block from now on, so what comes after must not lead back past it. */
+  const cut = new Set<BlockId>();
+  for (const line of lines) {
+    const first = firstBlockOf(line.blockId);
+    if (!shared.has(first) || !blockOf(view(d), first)) continue;
+    const before = lastLines.get(first);
+    // One that was moved to before the block isn't followed by the others.
+    if (!before && compareBlocks(view(d), first, line.blockId) >= 0) continue;
+    lastLines.set(first, line);
+    const isAfterAccepted = cut.has(first);
+    const isResolved = resolving.has(line.suggestion);
+    if (accept && isResolved) cut.add(first);
+    if (!before || originOf.get(line.blockId) === before.blockId) continue;
+    if (accept ? isResolved || !isAfterAccepted : !isResolved && !resolving.has(before.suggestion)) continue;
+    step(d, { type: "set_block", blockId: line.blockId, suggestion: { ...peekBlock(view(d), line.blockId)!.suggestion!, from: before.blockId } });
+    originOf.set(line.blockId, before.blockId);
+  }
+  splits.clear();
+  for (const [id, origin] of originOf) {
+    const made = splits.get(origin);
+    if (made) made.push(id);
+    else splits.set(origin, [id]);
+  }
+}
+
 /** Marks all of a block's content as part of a pending inserted block's suggestion. */
 function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): void {
   const length = lengthOf(d, blockId);
@@ -2738,6 +2789,7 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
   // Splits made off a block merged away are re-pointed as they go, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
   const pending = findBlockSuggestions(view(d).doc);
+  chainSplits(d, pending, splits, resolving, accept);
   const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set(), hasJoins: pending.some(({ kind }) => kind === "join"), attempt: skipsUnresolvable ? (id, resolve) => resolveOrClear(d, id, resolve) : (_id, resolve) => resolve() };
   const { attempt } = rejecting;
   for (const { blockId, moved } of pending) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
