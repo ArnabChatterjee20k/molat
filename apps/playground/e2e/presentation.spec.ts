@@ -317,12 +317,15 @@ test("a slide with only a square picture shows it in the middle", async ({ page 
 
 test("a table with many short columns is whole on its slide", async ({ page }) => {
   await page.evaluate(() => {
-    const row = (id: string, texts: readonly string[]) => ({ id, type: "table_row", children: texts.map((text, index) => ({ id: `${id}-${index}`, type: "table_cell", children: [{ id: `${id}-${index}-p`, type: "paragraph", content: [{ text }] }] })) });
-    const table = { id: "short-columns", type: "table", children: [row("names", ["Q1", "Q2", "Q3", "Q4", "Year", "LAST"]), row("counts", ["1", "2", "3", "4", "10", "5"])] };
-    window.molatPresent.editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: table }], actor: { kind: "agent", id: "e2e" } });
+    const { editor } = window.molatPresent;
+    const actor = { kind: "agent" as const, id: "e2e" };
+    const at = { blockId: "before-table", offset: 0 };
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: at.blockId, type: "paragraph", content: [{ text: "Sales" }] } }], actor, selectionAfter: { kind: "text", anchor: at, head: at } });
+    // As people make one: with a column element for each column.
+    editor.run("insertTable", { rows: 2, columns: 8, headerRow: true });
   });
   await present(page);
-  const box = page.locator('.molat-slide-body [data-block-id="short-columns"]');
-  await expect(box).toBeVisible();
-  expect(await box.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+  const box = page.locator(".molat-slide-body .molat-table");
+  await expect(box.locator("col")).toHaveCount(8);
+  expect(await box.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 });
