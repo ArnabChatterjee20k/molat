@@ -33,6 +33,7 @@ import {
   insertionsAddedTo,
   isAffectedByLater,
   LaterTextEdits,
+  LongChain,
   PointRebase,
   Rebase,
   spendWork,
@@ -3503,6 +3504,13 @@ function replayThrough(
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
   if (linear && (!linear.ok || keepsOrder(linear.value, true))) return linear;
 
+  // Mapping takes several times as long as finding out that nothing the step typed or marked is left (#1287).
+  // A line that it put in can still be there, empty.
+  if (path === "auto" && own.every(({ applied: { op } }) => op.type === "insert_inline" || op.type === "add_mark" || op.type === "remove_mark")) {
+    const gone = allGone(state.doc, own, later);
+    if (gone.details?.isNothingLeft === true) return conflict(gone);
+  }
+
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
@@ -4786,11 +4794,12 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const holding = holdingIn(draft, own, mode);
+  const ownChain = new LongChain(own);
   for (let k = step.end - 1; k >= step.start; k--) {
     const op = logEntry(history, k).applied.op;
     const inverse = holding.has(op) ? ok([]) : invertOperation(op);
     if (!inverse.ok) return conflict(inverse.error);
-    const rest = logRange(history, k + 1, step.end);
+    const rest = ownChain.from(k + 1 - step.start);
     pending.push(new Rebase(inverse.value, logEntry(history, k)).through(rest));
     if (op.type === "insert_block" && (addedTo.has(k) || copies.length > 0 || lastBlocks.size > 0)) ownText.set(k, new Rebase(textRemovals(op.block)).through(rest));
   }
@@ -4892,9 +4901,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       mirrors.push(join.id);
     }
   }
+  const undoneChain = new LongChain(undone);
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
-    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undone).result() : undefined;
+    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undoneChain).result() : undefined;
     const text = followedText && withoutLastCopies(followedText);
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
     if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
@@ -4902,7 +4912,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // A suggested paste copies the rest of the line and marks the first one deleted: others may have kept only the copy.
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
-    const followedOps = rebase.through(undone).result();
+    const followedOps = rebase.through(undoneChain).result();
     const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
       if (op.type === "set_block") return [settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema)];

@@ -1,5 +1,6 @@
 import { type ChartHover, type ChartType, chartSizeIn, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
-import type { Attrs } from "@molat/engine";
+import type { Attrs, BlockId, EditorController } from "@molat/engine";
+import { findBlock } from "./doc-reading.ts";
 import { define, setMarkup } from "./editor-element.ts";
 
 const STYLE = `
@@ -54,6 +55,15 @@ let chartCount = 0;
 
 /** Sent (bubbling, composed) when the person asks to edit the chart: the Edit chart button, or Enter on the focused chart. */
 export const CHART_EDIT_EVENT = "molat-chart-edit";
+
+/** The one selected chart that a pressed Enter is for, or null. The chart's own controls (Edit chart, Show data, the marks) handle theirs. */
+export function chartAtEnter(event: KeyboardEvent, { doc, selection }: EditorController): BlockId | null {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return null;
+  if (selection.kind !== "blocks" || selection.blockIds.length !== 1) return null;
+  if (event.composedPath().some((target) => target instanceof Element && target.localName === "molat-chart")) return null;
+  const [id] = selection.blockIds;
+  return findBlock(doc, id!)?.type === "chart" ? id! : null;
+}
 
 /** A colour from the chart's own palette or spec: #rrggbb, or a light-dark() pair of them. Anything else is not used for styling. */
 const isChartColor = (value: string | undefined): value is string => value !== undefined && /^(?:#[0-9a-f]{6}|light-dark\(#[0-9a-f]{6}, #[0-9a-f]{6}\))$/i.test(value);
