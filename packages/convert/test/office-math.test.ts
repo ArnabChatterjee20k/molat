@@ -60,6 +60,7 @@ describe("a formula as an Office equation", () => {
     tex`50\% \$ \# a\_b \& c \not= \neq`,
     "x=5\\ ",
     tex`\boxed{E=mc^2} \phantom{x} \sum + \frac{}{}`,
+    "x^{a\\ }",
   ])("reads back as the same drawing: %s", (value) => {
     const back = andBack(value);
     expect(back).not.toBeNull();
@@ -90,7 +91,7 @@ describe("a formula as an Office equation", () => {
       some: fc.array(tie("part"), { minLength: 1, maxLength: 4 }).map((parts) => parts.join(" ")),
       part: fc.oneof(
         { maxDepth: 4 },
-        fc.constantFrom(..."abxyz0123+-=,()[]|/'.".split(""), "\\alpha", "\\Gamma", "\\leq", "\\to", "\\infty", "\\sum", "\\int", "\\sin", "\\lim", "\\,", "\\quad", "\\&", "\\%", "\\{", "\\}", tex`\text{if a}`, tex`\mathbf{v}`, tex`\mathbb{R}`, tex`\bmod`),
+        fc.constantFrom(..."abxyz0123+-=,()[]|/'.".split(""), "\\alpha", "\\Gamma", "\\leq", "\\to", "\\infty", "\\sum", "\\int", "\\sin", "\\lim", "\\not\\int", "\\not\\sum", "\\not=", "\\,", "\\ ", "\\quad", "\\&", "\\%", "\\{", "\\}", tex`\text{if a}`, tex`\mathbf{v}`, tex`\mathbb{R}`, tex`\bmod`),
         fc.tuple(tie("some"), tie("some"), fc.constantFrom("frac", "binom", "overset", "underset")).map(([a, b, name]) => `\\${name}{${a}}{${b}}`),
         fc.tuple(tie("some"), fc.constantFrom("sqrt", "hat", "vec", "overline", "underline", "underbrace", "boxed")).map(([a, name]) => `\\${name}{${a}}`),
         fc.tuple(tie("part"), tie("some")).map(([a, b]) => `{${a}}_{${b}}`),
@@ -106,6 +107,7 @@ describe("a formula as an Office equation", () => {
         if (!reading.ok || seen(reading.math) === "") return;
         const back = andBack(value);
         if (back === null) throw new Error("can't be read back");
+        expect(officeMath(value)).not.toMatch(/m:(?:chr|begChr|endChr|sepChr) m:val="[^"&]{2}/);
         expect(seen(drawing(back))).toBe(seen(reading.math));
         same++;
       }),
@@ -147,7 +149,9 @@ describe("a formula as an Office equation", () => {
     const named = ["\\{", "\\|", "\\langle", "\\lfloor", "\\lceil", "\\uparrow", "\\Vert", "/", "\\backslash"].map((sign) => tex`\left${sign} x \middle${sign} y \right${sign}`);
     const marked = ["hat", "check", "tilde", "acute", "grave", "dot", "ddot", "dddot", "breve", "bar", "vec", "mathring", "widehat", "widetilde", "overline", "underline", "overbrace", "underbrace", "overrightarrow", "overleftarrow", "overleftrightarrow", "underrightarrow"].map((name) => `\\${name}{ab}`);
     const large = ["sum", "prod", "coprod", "int", "iint", "iiint", "oint", "bigcup", "bigcap", "bigoplus", "bigotimes", "bigvee", "bigwedge"].map((name) => `\\${name}_a^b x`);
-    const written = [...pairs, ...named, ...marked, ...large].map((value) => officeMath(value)).filter((xml) => xml !== null);
+    const struck = large.map((value) => `\\not${value}`);
+    for (const value of struck) expect(seen(drawing(andBack(value)!)), value).toBe(seen(drawing(value)));
+    const written = [...pairs, ...named, ...marked, ...large, ...struck].map((value) => officeMath(value)).filter((xml) => xml !== null);
     expect(written.length).toBeGreaterThan(40);
     const signs = [...written.join("").matchAll(/<m:(?:chr|begChr|endChr|sepChr) m:val="([^"]*)"/g)].map(([, sign]) => sign!);
     expect(signs.length).toBeGreaterThan(50);
