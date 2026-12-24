@@ -70,7 +70,8 @@ test("a word copied from a header cell pastes with the marks it has in the docum
 
   const pasted = (): Promise<unknown> => page.evaluate(() => window.molatDemo.a.doc.blocks.find((block) => block.id === "start")!.content!.filter((inline) => "text" in inline && /Top|Side|Heavy/.test(inline.text)));
   for (const [word, bold] of [["Top", false], ["Side", false], ["Heavy", true]] as const) {
-    await table(page).getByText(word, { exact: true }).dblclick();
+    // On the word: the middle of its paragraph is beside it.
+    await table(page).getByText(word, { exact: true }).dblclick({ position: { x: 10, y: 10 } });
     await page.keyboard.press("ControlOrMeta+c");
     await start.click();
     await page.evaluate(() => {

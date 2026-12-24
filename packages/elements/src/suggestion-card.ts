@@ -131,8 +131,8 @@ export class MolatSuggestionCard extends EditorElement {
     });
     this.#popover().addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
-      // A press in the text is the person placing the caret: the card follows the caret, it isn't dismissed.
-      if (!value && reason === "outside-press" && this.#isPressingText) {
+      // A press in the text, or the focus it brings, is the person placing the caret: the card follows the caret, it isn't dismissed.
+      if (!value && (reason === "outside-press" || reason === "focus-out") && this.#isPressingText) {
         event.preventDefault();
         return;
       }
@@ -198,6 +198,13 @@ export class MolatSuggestionCard extends EditorElement {
       },
       { signal: events.signal },
     );
+    // A click on the suggestion the card was dismissed over asks for the card again.
+    doc.addEventListener("click", ({ target }) => {
+      const pressed = target instanceof Element ? target.closest(HOVERABLE) : null;
+      if (!pressed || this.#dismissedOver === null || suggestionOfElement(pressed) !== this.#dismissedOver) return;
+      this.#dismissedOver = null;
+      this.#update();
+    }, { signal: events.signal });
     return () => events.abort();
   }
 
