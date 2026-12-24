@@ -25,6 +25,8 @@ const sampleAnswer = [
   "const done = true;",
   "```",
   "",
+  '![Hills at sunset](./hills.svg "The view from the office")',
+  "",
   "That is all.",
   "",
 ].join("\n");
