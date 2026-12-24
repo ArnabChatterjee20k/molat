@@ -146,7 +146,8 @@ it("shows the same to everyone when an answer that was undone and redone is canc
   copies.sync();
   expect(ana.run("redo").ok).toBe(true);
   expect(session.cancel().ok).toBe(true);
-  expect(copies.lines()).toEqual(["Title", "mine", "Notes"]);
+  // The word is in the table again by then (#1330), so the table is one that someone changed: it stays.
+  expect(copies.lines()).toEqual(["Title", "Amine", "B", "c", "d", "Notes"]);
 });
 
 it("keeps words on both sides of an Enter, in a quote that someone's own paragraph was joined to", () => {

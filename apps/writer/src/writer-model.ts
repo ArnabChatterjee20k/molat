@@ -40,6 +40,7 @@ export interface WriterModel {
   run(task: WriterTask, signal?: AbortSignal): AsyncIterable<string>;
 }
 
+/** index.html lists them, so that one can be chosen before the script is there. */
 export const providerChoices = ["anthropic", "openai", "gemini"] as const;
 export type ProviderChoice = (typeof providerChoices)[number];
 

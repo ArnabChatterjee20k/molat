@@ -6,7 +6,7 @@ import type { Schema } from "./create-schema.ts";
 import { blockCommands, schemaWithBlocks } from "./custom-block.ts";
 import type { BlockCommand, BlockDefinition } from "./custom-block.ts";
 import { defaultSchemaSpec } from "./default-schema.ts";
-import { nextStep } from "./history.ts";
+import { actorKey, adoptSteps, nextStep } from "./history.ts";
 import { findBlock } from "./doc-index.ts";
 import type { EditorChange, EditorController, Rect, RunOptions } from "./editor-state.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
@@ -50,6 +50,12 @@ export interface Editor extends EditorController {
    */
   applyRemote(transaction: Transaction): Result<Transaction>;
   /**
+   * Makes what `from` did since the history was `since` long (`state.history.length`) one undo step of this editor's own
+   * actor: for a change the person asked an agent for, once it is finished. The edits stay `from`'s. Returns false, and
+   * changes nothing, when there is none or anyone else edited after its first step.
+   */
+  adoptSteps(from: Actor, since: number): boolean;
+  /**
    * Repairs the tables whose cells concurrent edits or an outside merge left hidden, so their text can
    * be reached, as a change by `system:table-repair` that undo leaves alone. Changes nothing, and tells
    * no listener, when no table needs it. Call it after loading a doc that isn't shared; `bindEditor`
@@ -66,9 +72,9 @@ export interface Editor extends EditorController {
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
 
-/** The result of a command, with its transaction marked when the options ask to keep text that is still on its way. */
-function withLateText(applied: AppliedTransaction, options: RunOptions | undefined): AppliedTransaction {
-  return options?.keepsLateText === true ? { ...applied, transaction: { ...applied.transaction, keepsLateText: true } } : applied;
+/** An undo takes back what its own actor did: what someone else typed there, and hasn't arrived yet, stays (#1330). */
+function keepingLateText(applied: AppliedTransaction): AppliedTransaction {
+  return { ...applied, transaction: { ...applied.transaction, keepsLateText: true } };
 }
 
 const localUser: Actor = { kind: "user", id: "local" };
@@ -211,7 +217,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       const result = runBlockCommand(custom, name, args, false, before, mode);
       if (!result.ok) return result;
       keepTypingRun(mode, result.value.state.doc);
-      commit(previous, withLateText(result.value, options));
+      commit(previous, result.value);
       return ok();
     }
     const attempt = () => runCommand(state, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
@@ -236,7 +242,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     }
     if (!result.ok) return result;
     keepTypingRun(mode, result.value.state.doc);
-    commit(previous, withLateText(result.value, options));
+    commit(previous, name === "undo" ? keepingLateText(result.value) : result.value);
     return ok();
   }
 
@@ -312,6 +318,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
     },
     applyRemote(transaction: Transaction): Result<Transaction> {
       return applyFrom("remote", transaction);
+    },
+    adoptSteps(from: Actor, since: number): boolean {
+      const history = actorKey(from) === actorKey(actor) ? null : adoptSteps(state.history, from, actor, since);
+      if (!history) return false;
+      state = { ...state, history };
+      // Listeners hear it as a change with no edit, so a toolbar can follow.
+      return announce().ok;
     },
     repairTables(): Result {
       const previous = state;

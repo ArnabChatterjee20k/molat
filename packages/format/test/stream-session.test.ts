@@ -404,14 +404,14 @@ describe("a stream session in suggestion mode", () => {
     expect(editor.doc).toEqual(original);
   });
 
-  test("a stream whose last block is gone still fails while other blocks of the answer are left", () => {
+  test("a stream whose last block is gone goes on after the ones that are left", () => {
     const { editor } = setup();
     const session = start(editor, { asSuggestion: { author: agent } });
     session.push("One\n\nTwo\n\n");
     expect(editor.apply({ ops: [{ type: "remove_block", blockId: session.blockIds[1]! }], actor: agent }).ok).toBe(true);
-    const next = session.push("Three\n\n");
-    expect(!next.ok && next.error.code).toBe("block_not_found");
-    expect(session.state).toBe("failed");
+    expect(session.push("Three\n\n").ok).toBe(true);
+    expect(session.state).toBe("streaming");
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Three", "After"]);
   });
 
   test("cancel removes the blocks directly, not as a suggestion", () => {

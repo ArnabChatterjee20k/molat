@@ -1,7 +1,7 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatSlashMenu, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, findBlockSuggestions, findSuggestions, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
@@ -11,7 +11,7 @@ import { agentWordsAfterConversion, createAgentText } from "./agent-text.ts";
 import { mountActionMenu } from "./action-menu.ts";
 import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
 import { commandTargets, isSameText, maxCommandTargets, targetNow, textBlocksIn, type CommandTarget } from "./command-targets.ts";
-import { documentMarkdown, markdownFileName } from "./document-markdown.ts";
+import { documentFileName, documentMarkdown, leftOutNote } from "./document-markdown.ts";
 import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
 import { createMemoryBackend } from "@molat/backend/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
@@ -24,10 +24,13 @@ import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
-import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
+import { createUnfinishedSuggestions } from "./unfinished-suggestions.ts";
+import { collectAnswer, createProviderModel, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
   interface Window {
+    /** The ids of the buttons pressed before this script ran and not taken back since, in order. index.html keeps them. */
+    earlyPresses: Set<string>;
     /** The editor and what happened to it, for e2e tests and poking in the console. */
     molatWriter: {
       controller: Editor;
@@ -61,7 +64,8 @@ const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
 });
 
 const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
-const editor = createEditor({ doc: kept.doc, actor: you });
+const unfinished = createUnfinishedSuggestions(createEditor({ doc: kept.doc, actor: you }), (message) => say(message));
+const { editor } = unfinished;
 kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
@@ -72,6 +76,7 @@ byId<MolatToolbar>("toolbar").controller = editor;
 byId<MolatFindBar>("find-bar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
+byId<MolatSlashMenu>("slash-menu").controller = editor;
 byId<MolatBlockMenu>("block-menu").controller = editor;
 byId<MolatMathPopover>("math-popover").controller = editor;
 const panel = byId<MolatSuggestionsPanel>("panel");
@@ -185,7 +190,6 @@ function demoNote(task: BlocksTask, model: WriterModel): string {
   return task.kind === "draft" ? ` The demo model always writes this sample.${next}` : ` The demo model always adds this sample text.${next}`;
 }
 
-for (const choice of providerChoices) providerField.append(new Option(choice, choice));
 byId<HTMLFormElement>("key-form").addEventListener("submit", (event) => {
   event.preventDefault();
   apiKey = keyField.value.trim();
@@ -213,6 +217,8 @@ interface ActiveRun {
   readonly usesStatus: boolean;
 }
 let active: ActiveRun | null = null;
+/** How much had been edited when the run began. */
+let editsBefore = 0;
 /** Whether another document took the place of the one the run was writing in: the status line is about that, not about the run. */
 let isDocumentReplaced = false;
 const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
@@ -283,6 +289,7 @@ function watchForLeaving(): () => boolean {
 function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = null): void {
   active = run;
   writer = by;
+  editsBefore = editor.state.history.length;
   showAgentCaret(place);
   partialSession = null;
   removePartialButton.hidden = true;
@@ -294,6 +301,8 @@ function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = n
 
 /** `about`: the suggestions the message asks to accept or reject. */
 function end(message: string, about: readonly string[] = []): void {
+  // One undo of the person takes back every suggestion of the run, unless someone edited while the agent wrote.
+  if (writer && about.length > 0) editor.adoptSteps(writer, editsBefore);
   active = null;
   writer = null;
   showAgentCaret(null);
@@ -349,8 +358,11 @@ interface BlocksToWrite {
   readonly at: StreamPlace;
 }
 
-/** What a stopped run leaves behind: the suggestions it had finished. */
-const finishedBefore = (count: number): string => (count === 0 ? "" : count === 1 ? " The suggestion made before that is still here." : ` The ${count} suggestions made before that are still here.`);
+/** Ends a run that stopped partway, and says which of the suggestions it had finished still wait. */
+function endEarly(message: string, made: readonly string[]): void {
+  const waiting = made.filter((id) => isAnyWaiting(new Set([id])));
+  end(`${message}${waiting.length === 0 ? "" : waiting.length === 1 ? " The suggestion made before that is still here." : ` The ${waiting.length} suggestions made before that are still here.`}`, waiting);
+}
 /** The label of a run, with how far it is when it has several paragraphs to go through. */
 const progressLabel = (label: string, index: number, count: number): string => (count === 1 ? label : `${label} (${index + 1} of ${count})`);
 
@@ -384,6 +396,9 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
       if (place) bringIntoView(place);
     }
     streamStatus.session = writing;
+    /** The one suggestion its blocks make, once there is a block. */
+    const suggestionIds = (): readonly string[] => writing.blockIds.flatMap((id) => findBlock(editor.doc, id)?.suggestion?.suggestion ?? []).slice(0, 1);
+    const isWritten = unfinished.startWriting(suggestionIds);
     // Cancel from the status element ends the model's stream too.
     const stopWatching = writing.subscribe(() => {
       if (writing.state === "cancelled") abort.abort();
@@ -403,15 +418,14 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
       message = writing.state === "cancelled" ? cancelledMessage(writing) : messageForFailure(error, abort.signal.aborted);
     } finally {
       stopWatching();
+      isWritten();
     }
     if (message !== "") break;
-    const suggestion = writing.blockIds.map((id) => findBlock(editor.doc, id)?.suggestion?.suggestion).find((id) => id !== undefined);
-    if (suggestion !== undefined) made.push(suggestion);
+    made.push(...suggestionIds());
   }
-  if (message !== "") message += finishedBefore(made.length);
-  else if (!session) message = "The text changed before the agent got to it. Run the command again.";
-  else message = `${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`;
-  end(message, made);
+  if (message !== "") endEarly(message, made);
+  else if (!session) end("The text changed before the agent got to it. Run the command again.");
+  else end(`${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`, made);
   removePartialButton.hidden = partialSession === null;
 }
 
@@ -511,6 +525,7 @@ async function replaceWords(targets: readonly CommandTarget[], taskFor: (text: s
     }
     const replacement = (writing = started.value);
     const isWritten = kept.startWriting(replacement.suggestion);
+    const isFinished = unfinished.startWriting(() => [replacement.suggestion]);
     if (index > 0) {
       say(`${progressLabel(label, index, targets.length)}${skillNote(on)}`);
       showAgentCaret({ blockId: target.blockId, offset: target.to });
@@ -546,12 +561,13 @@ async function replaceWords(targets: readonly CommandTarget[], taskFor: (text: s
       failure = messageForFailure(error, abort.signal.aborted);
     } finally {
       isWritten();
+      isFinished();
       writing = null;
     }
     if (abort.signal.aborted && failure === "") failure = "Cancelled.";
     if (failure !== "") break;
   }
-  if (failure !== "") return end(`${failure}${finishedBefore(made.length)}`, made);
+  if (failure !== "") return endEarly(failure, made);
   if (made.length === 0) return end(same > 0 && problem === "" ? unchanged : problem);
   if (targets.length === 1) {
     // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
@@ -740,12 +756,43 @@ async function copyMarkdown(): Promise<void> {
 }
 function downloadMarkdown(): void {
   const { markdown, note } = documentMarkdown(editor.doc);
+  saveFile(new Blob([markdown], { type: "text/markdown" }), documentFileName(editor.doc, "md"), note);
+}
+/** Hands the browser a file to save. */
+function saveFile(file: Blob, name: string, note: string): void {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
-  link.download = markdownFileName(editor.doc);
+  link.href = URL.createObjectURL(file);
+  link.download = name;
   link.click();
   URL.revokeObjectURL(link.href);
-  say(`Downloaded ${link.download}.${note}`);
+  say(`Downloaded ${name}.${note}`);
+}
+type FileFormat = "docx" | "pdf";
+/** The text each file being made is to have: the one at the last press. */
+const inTheMaking = new Map<FileFormat, Doc>();
+/** What makes the file is loaded with the first one, so this fails without a network. */
+async function downloadAs(format: FileFormat): Promise<void> {
+  const isBeingMade = inTheMaking.has(format);
+  // The text as it is at the press, also when someone writes on meanwhile.
+  let { doc } = editor;
+  inTheMaking.set(format, doc);
+  say(`Making ${documentFileName(doc, format)}…`);
+  // Pressed again while it is on its way: that one gets the newer text. The other format is made too.
+  if (isBeingMade) return;
+  try {
+    const { documentFile: fileOf } = await import("../../playground/src/document-file.ts");
+    let made: Awaited<ReturnType<typeof fileOf>>;
+    do {
+      doc = inTheMaking.get(format)!;
+      made = await fileOf(format, doc);
+    } while (inTheMaking.get(format) !== doc);
+    saveFile(made.file, documentFileName(doc, format), made.note + leftOutNote(doc));
+  } catch (error) {
+    console.error(error);
+    say(`${documentFileName(inTheMaking.get(format)!, format)} could not be made. Try again.`);
+  } finally {
+    inTheMaking.delete(format);
+  }
 }
 byId("draft").addEventListener("click", draft);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
@@ -770,7 +817,11 @@ mountActionMenu(byId("tone-menu"), (value) => {
   if (tone) void changeTone(tone);
 }, focusText);
 mountActionMenu(byId("convert-menu"), (value) => void turnInto(value === "table" ? "table" : "list"), focusText);
-mountActionMenu(byId("export-menu"), (value) => (value === "copy" ? void copyMarkdown() : downloadMarkdown()), focusText);
+mountActionMenu(byId("export-menu"), (value) => {
+  if (value === "docx" || value === "pdf") void downloadAs(value);
+  else if (value === "copy") void copyMarkdown();
+  else downloadMarkdown();
+}, focusText);
 mountActionMenu(byId("check-menu"), (value) => {
   const scope = (Object.keys(scopeNames) as CheckScope[]).find((known) => known === value);
   if (scope) void runCheck(scope);
@@ -783,3 +834,8 @@ window.molatWriter = {
   useModel: (model) => void (testModel = model),
   skills,
 };
+
+// The page can be used from here on. What was pressed before it could is pressed now, in that order (see index.html).
+document.documentElement.toggleAttribute("data-ready", true);
+for (const id of window.earlyPresses) byId(id).click();
+window.earlyPresses.clear();

@@ -74,6 +74,11 @@ export interface PdfExportOptions {
    * work budget (`maxImageWork`) or image count (`maxImages`), or data that turned out unreadable while writing.
    */
   readonly onImageSkipped?: (image: SkippedImage) => void;
+  /**
+   * Called once, before the file is returned, when no font has some of the characters drawn: each of them once, in the
+   * order they were drawn. The file shows "?" or a box for them. Not called when every character is there.
+   */
+  readonly onCharactersMissing?: (characters: readonly string[]) => void;
 }
 
 export { PdfExportError };
@@ -118,7 +123,7 @@ export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Pro
     return items;
   });
 
-  return writeDocument({
+  const bytes = await writeDocument({
     ...page,
     pages: pageItems,
     root,
@@ -134,6 +139,8 @@ export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Pro
       creationDate: options.creationDate,
     },
   });
+  if (fonts.missing.size > 0) options.onCharactersMissing?.([...fonts.missing]);
+  return bytes;
 }
 
 export function pageSizeOf(size: PdfExportOptions["pageSize"]): { width: number; height: number } {

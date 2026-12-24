@@ -184,7 +184,11 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
 
 describe("undo per actor (property)", () => {
   it("undoing all of the user's steps removes exactly the user's edits and keeps everything the agent wrote and did not undo", () => {
-    fc.assert(fc.property(fc.integer(), fc.integer({ min: 1, max: 80 }), (seed, steps) => checkUndoPerActor(seed, steps)), { numRuns: propertyRuns() });
+    fc.assert(fc.property(fc.integer(), fc.integer({ min: 1, max: 80 }), (seed, steps) => checkUndoPerActor(seed, steps)), {
+      numRuns: propertyRuns(),
+      // A letter that went into another line, with undo and redo since: undo said that nothing was left of it.
+      examples: [[-49967918, 71]],
+    });
   }, 60_000);
 
   // Counterexamples found by the property, kept as fixed cases.

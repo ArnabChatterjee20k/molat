@@ -27,6 +27,8 @@ export interface EmbeddedFace {
   readonly font: OpenTypeFont;
   /** Glyph id → the text it stands for, for the ToUnicode map ("" for .notdef, which is left out of it). */
   readonly usedGlyphs: Map<number, string>;
+  /** See `FontSet.missing`. */
+  readonly missing: Set<string>;
 }
 
 export interface StandardFace {
@@ -34,6 +36,8 @@ export interface StandardFace {
   readonly resourceName: string;
   readonly baseFont: StandardFontName;
   isUsed: boolean;
+  /** See `FontSet.missing`. */
+  readonly missing: Set<string>;
 }
 
 /** A picture that stands for a piece of text, such as an emoji. */
@@ -87,6 +91,8 @@ export interface FontSet {
   pictureOf(text: string): { readonly char: string; readonly choice: FaceChoice; readonly advance: number } | undefined;
   /** Every face, in the order resources are named. */
   readonly faces: readonly Face[];
+  /** The characters drawn so far as "?" or a box because no font has them, in the order they were drawn. */
+  readonly missing: ReadonlySet<string>;
 }
 
 export function hasGlyph(face: EmbeddedFace | StandardFace, codePoint: number): boolean {
@@ -112,11 +118,16 @@ export function encodeText(face: Face, text: string): string {
   }
   if (face.kind === "standard") {
     face.isUsed = true;
-    for (const char of text) hex += hex2(winAnsiByte(char.codePointAt(0)!) ?? 0x3f);
+    for (const char of text) {
+      const byte = winAnsiByte(char.codePointAt(0)!);
+      if (byte === undefined) face.missing.add(char);
+      hex += hex2(byte ?? 0x3f);
+    }
     return hex;
   }
   for (const char of text) {
     const glyph = face.font.glyphOf(char.codePointAt(0)!);
+    if (glyph === 0) face.missing.add(char);
     // .notdef stands for every character no font has, so it maps to no text rather than to the first one seen.
     if (!face.usedGlyphs.has(glyph)) face.usedGlyphs.set(glyph, glyph === 0 ? "" : char);
     hex += hex2(glyph >> 8) + hex2(glyph & 0xff);
@@ -133,12 +144,13 @@ type Slot = "regular" | "bold" | "italic" | "boldItalic" | "mono";
 
 export function createFontSet(fonts: PdfFonts = {}): FontSet {
   const faces: Face[] = [];
+  const missing = new Set<string>();
   const nextName = () => `F${faces.length + 1}`;
   const embedded = new Map<Uint8Array, EmbeddedFace>();
   const embed = (bytes: Uint8Array, label: string): EmbeddedFace => {
     let face = embedded.get(bytes);
     if (!face) {
-      face = { kind: "embedded", resourceName: nextName(), font: parseFont(bytes, label), usedGlyphs: new Map() };
+      face = { kind: "embedded", resourceName: nextName(), font: parseFont(bytes, label), usedGlyphs: new Map(), missing };
       embedded.set(bytes, face);
       faces.push(face);
     }
@@ -156,7 +168,7 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
   const standardFace = (baseFont: StandardFontName): StandardFace => {
     let face = standard.get(baseFont);
     if (!face) {
-      face = { kind: "standard", resourceName: nextName(), baseFont, isUsed: false };
+      face = { kind: "standard", resourceName: nextName(), baseFont, isUsed: false, missing };
       standard.set(baseFont, face);
       faces.push(face);
     }
@@ -203,6 +215,7 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
   const hasAppGlyph = (codePoint: number) => [...embedded.values()].some((face) => hasGlyph(face, codePoint));
   return {
     faces,
+    missing,
     hasAppGlyph,
     hasGlyph: (codePoint) => winAnsiByte(codePoint) !== undefined || hasAppGlyph(codePoint),
     addPictures(pictures) {

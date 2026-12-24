@@ -633,6 +633,19 @@ test("the Download menu saves the document as Word, PDF, OpenDocument and an e-b
   expect(Object.keys(bookFiles).filter((name) => /image-\d+\.svg$/.test(name))).toHaveLength(1);
 });
 
+test("the page names the characters a PDF can't show, and says nothing with one that has them all", async ({ page }) => {
+  const note = page.locator("#file-status");
+  await downloaded(page, "PDF");
+  await expect(note).toHaveText("");
+  await page.locator('#pane-a [data-block-id="start"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("Привет → Zoë");
+  await downloaded(page, "PDF");
+  await expect(note).toHaveText("Downloaded document.pdf. The PDF can't show some characters (П р и в е т →). Download as Word to keep them.");
+  await downloaded(page, "Word (.docx)");
+  await expect(note).toHaveText("");
+});
+
 test("a download asks for no picture of another site, and writes the alt text of one that can't be had", async ({ page }) => {
   await page.route("https://pictures.example/**", (route) => route.abort());
   await page.evaluate(() => {
@@ -660,12 +673,14 @@ test("a picture without a size keeps its shape in each file, and a damaged one l
   });
   const odt = strFromU8(unzipSync((await downloaded(page, "OpenDocument (.odt)")).buffer)["content.xml"]!);
   const word = strFromU8(unzipSync((await downloaded(page, "Word (.docx)")).buffer)["word/document.xml"]!);
-  const [, width, height] = /svg:width="([\d.]+)in" svg:height="([\d.]+)in"/.exec(odt)!;
+  // Equations are frames too, so the picture's own is looked for.
+  const pictures = [...odt.matchAll(/<draw:frame [^>]*svg:width="([\d.]+)in" svg:height="([\d.]+)in"[^>]*><draw:image /g)];
+  expect(pictures).toHaveLength(1);
+  const [, width, height] = pictures[0]!;
   const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(word)!;
   // hills.svg is 640 by 360.
   expect(Number(width) / Number(height)).toBeCloseTo(16 / 9, 2);
   expect(Number(cx) / Number(cy)).toBeCloseTo(16 / 9, 2);
-  expect(odt.match(/<draw:frame/g)).toHaveLength(1);
   expect(odt).toContain(">alt of broken</text:p>");
   expect(word.match(/<w:drawing>/g)).toHaveLength(1);
   expect(word).toContain("alt of broken");

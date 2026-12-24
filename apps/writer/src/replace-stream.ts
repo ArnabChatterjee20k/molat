@@ -98,7 +98,7 @@ export function startSuggestedReplacement(controller: EditorController, target: 
       const offset = endOfSuggestion(controller, target.blockId, suggestion);
       if (offset === null) return fail("suggestion_gone", "The suggestion was accepted or rejected while it was being written.", "Run the command again.");
       const inlines = normalizeContent([{ text: piece, marks: [...marks, { type: INSERTION_MARK, attrs: { suggestion, author } }] }]);
-      const applied = controller.apply({ ops: [{ type: "insert_inline", blockId: target.blockId, offset, inlines }], actor });
+      const applied = controller.apply({ ops: [{ type: "insert_inline", blockId: target.blockId, offset, inlines }], actor, joinPreviousStep: true });
       if (!applied.ok) return applied;
       isWritten = true;
       writtenChars += piece.length;

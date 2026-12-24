@@ -1,18 +1,25 @@
 // The document as a file, and a file as the document. main.ts loads this when one is asked for, and each converter is
-// loaded with the first file that needs it.
+// loaded with the first file that needs it. Molat Writer makes its Word and PDF files here too.
 import type { Doc, Editor } from "@molat/engine";
+import { missingCharactersNote } from "./pdf-note.ts";
+import type { MadeFile } from "./save-file.ts";
 
 export type FileFormat = "docx" | "pdf" | "odt" | "epub";
 
-export async function documentFile(format: FileFormat, doc: Doc): Promise<Blob> {
-  if (format === "pdf") return file(await (await import("@molat/pdf")).exportPdf(doc, { loadImage: loadPixels }), "application/pdf");
+export async function documentFile(format: FileFormat, doc: Doc): Promise<MadeFile> {
+  if (format === "pdf") {
+    let note = "";
+    const { exportPdf } = await import("@molat/pdf");
+    const bytes = await exportPdf(doc, { loadImage: loadPixels, onCharactersMissing: (characters) => (note = missingCharactersNote(characters, "Word")) });
+    return { ...file(bytes, "application/pdf"), note };
+  }
   const { exportDocx, exportEpub, exportOdt } = await import("@molat/convert");
   if (format === "docx") return file(await exportDocx(doc, { loadImage: loadPixels }), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   if (format === "odt") return file(await exportOdt(doc, { loadImage: loadPixels }), "application/vnd.oasis.opendocument.text");
   return file(await exportEpub(doc, { loadImage }), "application/epub+zip");
 }
 
-const file = (bytes: Uint8Array, type: string) => new Blob([bytes as BlobPart], { type });
+const file = (bytes: Uint8Array, type: string): MadeFile => ({ file: new Blob([bytes as BlobPart], { type }), note: "" });
 
 interface Picture {
   readonly bytes: Uint8Array;

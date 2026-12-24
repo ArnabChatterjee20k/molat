@@ -4,6 +4,7 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatPresentation } from "@molat/elements";
 import { deck, deckSchema } from "./deck.ts";
+import { missingCharactersNote } from "./pdf-note.ts";
 import { offerFile } from "./save-file.ts";
 
 declare global {
@@ -23,6 +24,14 @@ window.molatPresent = { editor, element };
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
 // A page for each slide.
-offerFile("download-pdf", "deck.pdf", async () => new Blob([(await (await import("@molat/pdf")).exportSlidesPdf(editor.doc, { notesType: "notes" })) as BlobPart], { type: "application/pdf" }));
+offerFile("download-pdf", "deck.pdf", async () => {
+  let note = "";
+  const { exportSlidesPdf } = await import("@molat/pdf");
+  const bytes = await exportSlidesPdf(editor.doc, { notesType: "notes", onCharactersMissing: (characters) => (note = missingCharactersNote(characters, "PPTX")) });
+  return { file: new Blob([bytes as BlobPart], { type: "application/pdf" }), note };
+});
 // The speaker notes go on each slide's notes page.
-offerFile("download-pptx", "deck.pptx", async () => new Blob([(await (await import("@molat/convert")).exportPptx(editor.doc, { notesType: "notes" })) as BlobPart], { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }));
+offerFile("download-pptx", "deck.pptx", async () => ({
+  file: new Blob([(await (await import("@molat/convert")).exportPptx(editor.doc, { notesType: "notes" })) as BlobPart], { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }),
+  note: "",
+}));

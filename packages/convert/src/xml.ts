@@ -36,6 +36,7 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "http://www.w3.org/XML/1998/namespace": "xml",
   "http://www.w3.org/2000/svg": "svg",
   "http://www.w3.org/1999/xlink": "xlink",
+  "http://www.w3.org/1998/Math/MathML": "math",
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
   "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
   "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",

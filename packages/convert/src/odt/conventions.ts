@@ -7,6 +7,11 @@ export const odtMime = "application/vnd.oasis.opendocument.text";
 export const quoteSectionName = "Blockquote";
 export const isQuoteSectionName = (name: string | undefined): boolean => /^Blockquote \d+$/.test(name ?? "");
 
+/** How equations are named, before a number: one in a line of text also when nothing else is in that line. */
+export const equationName = "Equation";
+export const inlineEquationName = "Equation in text";
+export const isInlineEquationName = (name: string | undefined): boolean => /^Equation in text \d+$/.test(name ?? "");
+
 /** The paragraph style of a whole code block, by its name in the style list: "Code block" or "Code block (ts)". */
 export const codeBlockStyleName = (language: string | null): string => (language ? `Code block (${language})` : "Code block");
 

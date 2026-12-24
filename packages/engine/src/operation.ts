@@ -120,7 +120,7 @@ export interface Transaction {
    */
   readonly joinPreviousStep?: boolean;
   /**
-   * For taking out text that nobody chose to delete, such as an agent's cancelled answer. In a shared document,
+   * For taking out text that nobody chose to delete, such as an agent's cancelled answer. Every undo has it. In a shared document,
    * what someone else typed in the blocks this removes, and hasn't arrived here yet, then stays as lines of its
    * own where those blocks were. Without it, such text goes with the block. Changes nothing in this copy.
    */

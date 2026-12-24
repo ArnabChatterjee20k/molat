@@ -316,3 +316,30 @@ export function dropNext(history: History, actor: Actor, stack: "undo" | "redo")
 export function setNextAside(history: History, actor: Actor, stack: "undo" | "redo"): History {
   return withNext(history, actor, stack, (step) => [{ ...step, setAsideAt: history.length }]);
 }
+
+/**
+ * The history with what `from` did since it was `since` long as one undo step of `to`, with `from`'s own unrecorded
+ * edits in between (a part it took out again); null when there is none, or when anyone else edited after its first
+ * step. As with any new edit, `to` has nothing to redo after it.
+ */
+export function adoptSteps(history: History, from: Actor, to: Actor, since: number): History | null {
+  const theirs = historyOf(history, from);
+  const key = actorKey(from);
+  let count = theirs.undo.length;
+  let start = history.length;
+  while (count > 0 && theirs.undo[count - 1]!.start >= since) {
+    const step = theirs.undo[count - 1]!;
+    if (logRange(history, step.end, start).some(({ unrecordedBy }) => unrecordedBy !== key)) return null;
+    start = step.start;
+    count--;
+  }
+  const first = theirs.undo[count];
+  // With a full list, older steps of the same run may be gone already: half of it is no step to take back.
+  if (!first || (count === 0 && theirs.undo.length >= HISTORY_DEPTH)) return null;
+  const own = historyOf(history, to);
+  const step: HistoryStep = { start, end: history.length, selection: first.selection, time: theirs.undo.at(-1)!.time };
+  const actors = new Map(history.actors);
+  actors.set(key, { ...theirs, undo: theirs.undo.slice(0, count) });
+  actors.set(actorKey(to), { undo: [...own.undo.slice(own.undo.length >= HISTORY_DEPTH ? 1 : 0), step], redo: [] });
+  return { ...history, actors };
+}

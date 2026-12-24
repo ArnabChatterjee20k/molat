@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exportPdf, PdfFontError } from "../src/index.ts";
+import { exportPdf, exportSlidesPdf, PdfFontError } from "../src/index.ts";
 import { parseFont } from "../src/fonts/opentype.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { bold, code, doc, h, italic, p, text } from "./kit.ts";
@@ -67,6 +67,23 @@ describe("fonts", () => {
     const [font] = embeddedFonts(bytes);
     expect(font!.toUnicode.split("endcodespacerange")[1]).not.toContain("<0000>");
     expect((await readPdf(bytes)).text).not.toContain("★★");
+  });
+
+  it("tells which characters no font has, each once, and draws special spaces as plain ones", async () => {
+    const told: (readonly string[])[] = [];
+    const onCharactersMissing = (characters: readonly string[]) => void told.push(characters);
+    const input = doc(h(1, text("Łódź → Ελ")), p(text("Café – “10\u202f€”\u2009!"), text(" → ≤", bold), text("→✓", code)));
+    const pdf = await readPdf(await exportPdf(input, { onCharactersMissing }));
+    expect(told).toEqual([["Ł", "ź", "→", "Ε", "λ", "≤", "✓"]]);
+    expect(pdf.text).toContain("Café – “10 €” !");
+    await exportSlidesPdf(input, { onCharactersMissing });
+    expect(told[1]).toEqual(told[0]);
+
+    // With fonts of the app's own, only what those lack too.
+    await exportPdf(doc(p(text("অ中 → ok"))), { fonts: { regular: latin, fallback: [bengaliAndCjk] }, onCharactersMissing });
+    expect(told[2]).toEqual(["→"]);
+    await exportPdf(doc(p(text("Grüße, déjà vu"))), { onCharactersMissing });
+    expect(told).toHaveLength(3);
   });
 
   it("titles an outline entry with the heading's own text, even when the heading wraps", async () => {

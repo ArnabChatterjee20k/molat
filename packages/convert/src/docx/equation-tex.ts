@@ -75,8 +75,7 @@ export class EquationReading {
 export function equationTex(equation: XmlElement): string | null {
   try {
     const written = writtenPart(equation).tex.replaceAll(alignmentMark, "\\&");
-    // The space of "\\ " at the end belongs to it.
-    const tex = written.trim() + (/\\\s$/.test(written) ? " " : "");
+    const tex = trimmed(written);
     return readTex(tex).ok ? tex : null;
   } catch (error) {
     if (error instanceof Unwritable) return null;
@@ -240,10 +239,13 @@ const scriptTex = (sign: "_" | "^", { tex }: Part): string => (tex === "" ? "" :
 const arrowTex = (command: string, below: string, above: string): string => `\\x${command}${optionTex(below)}{${above}}`;
 const arrowOf = (sign: string): string | undefined => (sign === "→" ? "rightarrow" : sign === "←" ? "leftarrow" : undefined);
 
+/** Without the spaces around it, except that of a "\\ " at the end. */
+const trimmed = (tex: string): string => tex.trim() + (/\\\s$/.test(tex) ? " " : "");
+
 /** A power; primes go before it, as they are typed. */
 function raisedTex(above: Part): string {
   const primes = /^'+/.exec(above.tex)?.[0] ?? "";
-  return primes + scriptTex("^", { tex: above.tex.slice(primes.length).trim() });
+  return primes + scriptTex("^", { tex: trimmed(above.tex.slice(primes.length)) });
 }
 
 /** The name of a part whose scripts go below and above it, or undefined for one that has them beside it. */
