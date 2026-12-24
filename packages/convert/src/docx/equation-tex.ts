@@ -10,8 +10,8 @@ interface Part {
   readonly isOne?: boolean;
   /** Whether brackets around it grow. */
   readonly isTall?: boolean;
-  /** Whether `_` and `^` go below and above it. */
-  readonly takesLimits?: boolean;
+  /** Which of `_` and `^` it can still take, to go below and above it. */
+  readonly takesLimits?: "_^" | "_" | "^" | undefined;
   /** Whether it ends in `^`, which no ' can follow. */
   readonly isRaised?: boolean;
   /** Whether it has an alignment mark. */
@@ -123,12 +123,14 @@ function partOf(element: XmlElement, parts: ReadonlyMap<XmlElement, Part>): Part
       const isBelow = element.name === "m:limLow";
       const limit = part("m:lim");
       const of = [inside, limit];
-      if (inside.arrow) {
+      // An arrow takes one text on each side.
+      if (inside.arrow && !(isBelow && inside.arrow.below)) {
         const { command, below } = inside.arrow;
         return isBelow ? structure(arrowTex(command, limit.tex, ""), of, { arrow: { command, below: limit.tex } }) : structure(arrowTex(command, below, limit.tex), of);
       }
-      const base = nameWithLimits(inside);
-      if (base) return structure(base + scriptTex(isBelow ? "_" : "^", limit), of, { isOne: false, takesLimits: true, isRaised: !isBelow });
+      const [sign, other] = isBelow ? (["_", "^"] as const) : (["^", "_"] as const);
+      const base = nameWithLimits(inside, sign);
+      if (base) return structure(base + scriptTex(sign, limit), of, { isOne: false, takesLimits: inside.takesLimits === sign ? undefined : other, isRaised: !isBelow });
       return structure(`\\${isBelow ? "under" : "over"}set{${limit.tex}}{${inside.tex}}`, of);
     }
     case "m:func": {
@@ -168,7 +170,7 @@ function partOf(element: XmlElement, parts: ReadonlyMap<XmlElement, Part>): Part
     case "m:groupChr": {
       const sign = setting("chr") ?? "⏟";
       const isAbove = setting("pos") === "top";
-      if (sign === (isAbove ? "⏞" : "⏟")) return structure(`\\${isAbove ? "over" : "under"}brace{${inside.tex}}`, [inside], { takesLimits: true });
+      if (sign === (isAbove ? "⏞" : "⏟")) return structure(`\\${isAbove ? "over" : "under"}brace{${inside.tex}}`, [inside], { takesLimits: "_^" });
       const command = arrowOf(sign);
       if (command) return structure(isAbove ? arrowTex(command, inside.tex, "") : arrowTex(command, "", inside.tex), [inside]);
       return structure(`\\${isAbove ? "over" : "under"}set{${runPart(sign, undefined).tex}}{${inside.tex}}`, [inside]);
@@ -201,8 +203,8 @@ function raisedTex(above: Part): string {
 }
 
 /** The name of a part whose scripts go below and above it, or undefined for one that has them beside it. */
-function nameWithLimits({ tex, takesLimits }: Part): string | undefined {
-  if (takesLimits) return tex;
+function nameWithLimits({ tex, takesLimits }: Part, sign: "_" | "^"): string | undefined {
+  if (takesLimits?.includes(sign)) return tex;
   const known = functionCommands.get(tex);
   if (known) return known + (limitCommands.has(known) ? "" : "\\limits");
   return /^\\(?:mathrm|text)\{[A-Za-z ]+\}$/.test(tex) ? tex.replace(/^\\(?:mathrm|text)/, "\\operatorname*") : undefined;
@@ -235,7 +237,7 @@ function partOfRun(run: XmlElement): Part {
   const isWords = firstChild(properties, "m:nor") !== undefined && !/^(?:0|off|false)$/.test(valueOf("m:nor") ?? "");
   const shape = isWords ? "upright" : (scripts.get(valueOf("m:scr")) ?? styles.get(valueOf("m:sty")));
   const command = shape === "upright" ? functionCommands.get(text.trim().replace(/\s+/g, " ")) : undefined;
-  if (command) return { tex: command, isOne: true, takesLimits: limitCommands.has(command) };
+  if (command) return { tex: command, isOne: true, takesLimits: limitCommands.has(command) ? "_^" : undefined };
   if (isWords && /\S/.test(text)) return { tex: `\\text{${wordsTex(text)}}`, isOne: true };
   return runPart(text, shape, firstChild(properties, "m:lit") !== undefined);
 }
@@ -255,7 +257,7 @@ function runPart(text: string, shape: LetterShape | undefined, isLiteral = false
     if (!letters) return;
     const word = joined(letters.parts).tex;
     const command = letters.shape === "upright" ? functionCommands.get(word) : undefined;
-    parts.push({ tex: command ?? `\\${shapeCommands.get(letters.shape)}{${word}}`, isOne: true, takesLimits: command !== undefined && limitCommands.has(command) });
+    parts.push({ tex: command ?? `\\${shapeCommands.get(letters.shape)}{${word}}`, isOne: true, takesLimits: command !== undefined && limitCommands.has(command) ? "_^" : undefined });
     letters = null;
   };
   for (let i = 0; i < characters.length; i++) {
@@ -301,7 +303,8 @@ function characterPart(character: string, isLiteral: boolean): Part {
   if (/[\^\u02c6]/.test(character)) return { tex: "\\text{^}", isOne: true };
   const command = commandOf(character);
   const arrow = arrowOf(character);
-  return { tex: command ?? character, isOne: true, ...(command && limitCommands.has(command) ? { takesLimits: true } : {}), ...(arrow ? { arrow: { command: arrow, below: "" } } : {}) };
+  // A prime goes on what is before it, so it takes scripts of its own only in braces.
+  return { tex: command ?? character, isOne: !command?.startsWith("'"), ...(command && limitCommands.has(command) ? { takesLimits: "_^" as const } : {}), ...(arrow ? { arrow: { command: arrow, below: "" } } : {}) };
 }
 
 /** How the columns of a matrix are aligned, as `lcr`. */
