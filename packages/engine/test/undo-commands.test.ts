@@ -302,6 +302,28 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe(before);
   });
 
+  it.each([
+    ["a list", [list("new", "A")]],
+    ["lines", [paragraph("new", "A"), paragraph("new2", "Z")]],
+  ])("refuses to undo %s pasted over selected text when someone else's paste took what was left of the line", (_name, blocks) => {
+    const session = start(list("l", "1234", "5678"));
+    session.run(ann, "insertContent", { blocks }, [1, 1], [1, 3]);
+    session.run(ben, "insertContent", { blocks: [list("new", "B")] }, [1, 0], [1, session.lineLengths[1]!]);
+    const before = session.shown;
+    expect(before).not.toMatch(/[567]/);
+    expect(session.undo(ann)).toBe("refused");
+    expect(session.shown).toBe(before);
+  });
+
+  it("refuses to undo a paste over letters that the pasted text holds too, when their line is gone", () => {
+    const session = start(paragraph("a", "e x"), paragraph("b", "end"));
+    session.run(ann, "insertContent", { blocks: [list("new", "hello")] }, [0, 0], [0, 1]);
+    session.run(ben, "insertContent", { blocks: [list("new", "B")] }, [0, 0]);
+    const before = session.shown;
+    expect(session.undo(ann)).toBe("refused");
+    expect(session.shown).toBe(before);
+  });
+
   it("still puts back what it can of a removal when someone else removed a line that had text left", () => {
     const session = start(paragraph("z", "zz"), paragraph("a", "0123"), paragraph("b", "4567"), paragraph("c", "89"));
     session.run(ann, "deleteBackward", undefined, [1, 2], [2, 4]);
