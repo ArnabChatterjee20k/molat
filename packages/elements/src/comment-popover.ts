@@ -473,15 +473,14 @@ export class MolatCommentPopover extends EditorElement {
       },
       { capture: true, signal },
     );
-    this.ownerDocument.addEventListener(
-      "pointerup",
-      (event) => {
-        const controller = this.controller;
-        const textBox = controller ? textBoxOf(controller) : null;
-        if (controller && textBox?.contains(event.target as Node)) this.#place(controller, "pointer");
-      },
-      { capture: true, signal },
-    );
+    const onPress = (event: Event) => {
+      // A finger's tap moves the caret after it lifts, before its click.
+      if (((event as PointerEvent).pointerType === "touch") !== (event.type === "click")) return;
+      const controller = this.controller;
+      const textBox = controller ? textBoxOf(controller) : null;
+      if (controller && textBox?.contains(event.target as Node)) this.#place(controller, "pointer");
+    };
+    for (const type of ["pointerup", "click"]) this.ownerDocument.addEventListener(type, onPress, { capture: true, signal });
   }
 
   /** Opens for the threads at the caret, or closes, after the selection moved, text was typed, or the pointer was released in the text. */

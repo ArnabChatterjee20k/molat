@@ -9,7 +9,7 @@ import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend/memory";
 import type { MolatEditor, MolatMentionMenu, MolatSlashMenu, MolatStreamStatus, MolatSyncStatus, Person, SyncStatusSource } from "@molat/elements";
-import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
+import { createEditor, findSuggestions, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
@@ -142,7 +142,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.documentId = documentId;
   element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover, molat-chart-panel, molat-suggestion-card, molat-suggestions-panel")) {
     control.controller = editor;
   }
   // Typing "@" lists these people. An app would pass a function that asks its server instead.
@@ -154,6 +154,10 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
     control.store = comments;
     control.documentId = documentId;
   }
+  // The card and the panel that accept or reject suggestions are loaded with the first one: the page doesn't need them to open.
+  const stop = editor.subscribe(() => {
+    if (findSuggestions(editor.doc).length > 0) import("@molat/elements").then(stop, () => console.error("The suggestions panel could not be loaded. The next edit tries again."));
+  });
   return { editor, binding };
 }
 
