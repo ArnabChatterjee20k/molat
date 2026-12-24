@@ -74,7 +74,7 @@ export function readInlineMarkdown(text: string): Inline[] {
   const { root, tags } = parse(text, undefined);
   const first = root.children[0];
   if (!first || first.type !== "paragraph") return [];
-  return withRunExtras(new MarkdownReader(undefined, tags).inline(first.children).content);
+  return withRunExtras(normalizeReadInlines(new MarkdownReader(undefined, tags).inline(first.children).content));
 }
 
 /** The blocks a line of Markdown can become: a table of contents, and atom blocks the schema has, with a `fromMarkdown`. */
@@ -355,9 +355,8 @@ class MarkdownReader {
     const rows: SourceRow[] = node.children.map((row, r) => ({
       isHeader: r === 0,
       cells: row.children.slice(0, width).map((cell): SourceCell => {
-        const [paragraph] = this.paragraph("paragraph", undefined, cell.children);
-        // The id path read from the cell's line belongs to the paragraph in it.
-        return { isHeaderCell: false, colspan: 1, rowspan: 1, children: paragraph ? [paragraph] : [] };
+        // The id path read from the cell's line belongs to the first block in it.
+        return { isHeaderCell: false, colspan: 1, rowspan: 1, children: this.paragraph("paragraph", undefined, cell.children) };
       }),
     }));
     const columns: SourceColumns[] = Array.from({ length: width }, (_, c): SourceColumns => {
@@ -367,42 +366,47 @@ class MarkdownReader {
     return tableDraft(rows, columns, undefined, this.budget) ?? { type: "table", children: [] };
   }
 
-  /** A text block from inline content; images in it become image blocks around it. */
+  /** A text block from inline content. An image in it becomes a block at its place, with the text before and after it in blocks of their own, as in HTML. */
   private paragraph(type: string, attrs: Draft["attrs"], children: readonly PhrasingNode[]): Draft[] {
     const { content, images, names } = this.inline(children);
     const drafts: Draft[] = [];
     let start = 0;
-    const flushText = (end: number): void => {
-      const part = content.slice(start, end);
-      if (part.length || (drafts.length === 0 && images.length === 0)) drafts.push({ type, ...(attrs ? { attrs } : {}), content: part });
+    const pushText = (end: number): void => {
+      const isAfterImage = drafts.length > 0;
+      const isBeforeImage = end < content.length || images.at(-1)?.at === end;
+      const part = normalizeReadInlines(withoutBlanksAt(content.slice(start, end), isAfterImage, isBeforeImage));
+      if (part.length || images.length === 0) drafts.push({ type, ...(attrs ? { attrs } : {}), content: part });
+      start = end;
     };
     for (const image of images) {
-      flushText(image.at);
+      pushText(image.at);
       drafts.push(image.draft);
-      start = image.at;
     }
-    flushText(content.length);
-    if (drafts.length === 0) drafts.push({ type, ...(attrs ? { attrs } : {}), content: [] });
+    if (images.length === 0 || start < content.length) pushText(content.length);
     nameDraft(drafts[0]!, names);
     return drafts;
   }
 
   /**
-   * The nodes with the spaces typed between text and an id comment or image removed. Only spaces
-   * typed as spaces go: a `&#32;` the writer used to keep a real space stays.
+   * The nodes with the spaces typed between text and an id comment removed, but one side's kept when the text goes on
+   * after the comment. Only spaces typed as spaces go: a `&#32;` the writer used to keep a real space stays.
    */
   private withoutSeparators(nodes: readonly PhrasingNode[]): PhrasingNode[] {
-    const withTags = (url: string): string => this.withTags(url);
+    if (!nodes.some(isNameComment)) return [...nodes];
+    const lastShown = nodes.findLastIndex((node) => !isNameComment(node) && !(node.type === "text" && leadingBlanks(node.raw) === node.raw.length));
     return nodes.map((node, i) => {
       if (node.type !== "text") return node;
       const source = node.raw;
       let value = node.value;
-      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - trailingBlanks(source));
-      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(leadingBlanks(source));
+      const [previous, next] = [nodes[i - 2], nodes[i + 2]];
+      const goesOn = i + 1 < lastShown && !(next?.type === "text" && next.raw.startsWith("\n"));
+      if (isNameComment(nodes[i + 1]) && !goesOn) value = value.slice(0, value.length - trailingBlanks(source));
+      if (isNameComment(nodes[i - 1]) && (!previous || (previous.type === "text" && trailingBlanks(previous.raw) > 0))) value = value.slice(leadingBlanks(source));
       return value === node.value ? node : { ...node, value };
     });
   }
 
+  /** The content of inline nodes, not normalized: `at` is where in it an image was. */
   inline(nodes: readonly PhrasingNode[]): { content: Inline[]; images: { at: number; draft: Draft }[]; names?: BlockNames } {
     const content: Inline[] = [];
     const images: { at: number; draft: Draft }[] = [];
@@ -443,8 +447,8 @@ class MarkdownReader {
       if (atomDepth === 0 && text) {
         const runs = runMarks(marks);
         const last = content[content.length - 1];
-        // A run under the same marks array as the one before joins it.
-        if (last && "text" in last && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
+        // A run under the same marks array as the one before joins it, unless an image is between them.
+        if (last && "text" in last && images.at(-1)?.at !== content.length && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
         else {
           endRun();
           content.push(withMarks({ text }, runs));
@@ -456,6 +460,7 @@ class MarkdownReader {
       const attrs: Record<string, JsonValue> = { src };
       if (alt) attrs.alt = alt;
       if (title) attrs.title = title;
+      endRun();
       images.push({ at: content.length, draft: { type: "image", attrs: { ...attrs, ...extra } } });
     };
 
@@ -577,8 +582,38 @@ class MarkdownReader {
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
     endRun();
-    return names ? { content: normalizeReadInlines(content), images, names } : { content: normalizeReadInlines(content), images };
+    return names ? { content, images, names } : { content, images };
   }
+}
+
+/** `content` without the spaces and line breaks next to an image, at the ends that are next to one. Code keeps its spaces. */
+function withoutBlanksAt(content: readonly Inline[], isAfterImage: boolean, isBeforeImage: boolean): Inline[] {
+  let [start, end] = [0, content.length];
+  /** What is left of a piece at an end; null when it is all blank. */
+  const trimmed = (piece: Inline, blanksOf: (text: string) => [from: number, to: number]): Inline | null => {
+    if (!("text" in piece)) return piece.type === "hard_break" ? null : piece;
+    if (piece.marks?.some(({ type }) => type === "code")) return piece;
+    const text = piece.text.slice(...blanksOf(piece.text));
+    return text === "" ? null : { ...piece, text };
+  };
+  const kept = [...content];
+  while (isAfterImage && start < end) {
+    const piece = trimmed(kept[start]!, (text) => [leadingBlanks(text), text.length]);
+    if (piece) {
+      kept[start] = piece;
+      break;
+    }
+    start++;
+  }
+  while (isBeforeImage && start < end) {
+    const piece = trimmed(kept[end - 1]!, (text) => [0, text.length - trailingBlanks(text)]);
+    if (piece) {
+      kept[end - 1] = piece;
+      break;
+    }
+    end--;
+  }
+  return kept.slice(start, end);
 }
 
 /** Puts what an id comment names on the draft it is on. */
@@ -595,15 +630,9 @@ const noMarks: readonly Mark[] = [];
 /** HTML elements that never have content, plus `p`, which can't be inline in a paragraph. */
 const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "p", "param", "source", "track", "wbr"]);
 
-function isSeparated(node: PhrasingNode | undefined, withTags: (url: string) => string): boolean {
-  if (!node) return false;
-  if (node.type === "image") return isSafeSrc(withTags(node.url));
-  if (node.type !== "html") return false;
-  // Only comments can be id comments and only tags that open with `<img` can be images, so other
-  // tags skip the full parse: a paragraph can hold tens of thousands of them.
-  const value = node.value.trimStart();
-  if (value.startsWith("<!--")) return readNameComment(node.value) !== null;
-  return /^<img/i.test(value) && readTag(node.value)?.name === "img";
+/** Whether a node is an id comment. Other tags skip the full read: a paragraph can hold tens of thousands of them. */
+function isNameComment(node: PhrasingNode | undefined): boolean {
+  return node?.type === "html" && node.value.trimStart().startsWith("<!--") && readNameComment(node.value) !== null;
 }
 
 function linkMarks(url: string, title: string | null | undefined): Mark[] {
