@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
-import { authorNamesOf, focusText, isInText, screenRectOf } from "./shown-views.ts";
+import { authorNamesOf, focusText, isInText, isShownIn, screenRectOf } from "./shown-views.ts";
 import { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR } from "@molat/view";
 import { appendBlockChanges } from "./suggestion-changes.ts";
 import {
@@ -158,7 +158,7 @@ export class MolatSuggestionCard extends EditorElement {
     return this.querySelector("ui-popover") as PopoverElement;
   }
 
-  /** Follows the pointer over suggestions in the page, and over the card itself. */
+  /** Follows the pointer over suggestions in the controller's text, and over the card itself. Another editor on the page can show the same suggestions. */
   #listenForPointer(): () => void {
     const events = new AbortController();
     const doc = this.ownerDocument;
@@ -182,7 +182,7 @@ export class MolatSuggestionCard extends EditorElement {
         const element = target.closest(HOVERABLE);
         const id = element && suggestionOfElement(element);
         const controller = this.controller;
-        if (element && id && controller && suggestionsIn(controller.doc).some((suggestion) => suggestion.id === id)) {
+        if (element && id && controller && isShownIn(controller, element) && suggestionsIn(controller.doc).some((suggestion) => suggestion.id === id)) {
           clearTimeout(this.#leaveTimer);
           if (this.#hovered?.id === id && this.#hovered.element === element) return;
           this.#hovered = { id, element };
@@ -201,7 +201,7 @@ export class MolatSuggestionCard extends EditorElement {
     // A click on the suggestion the card was dismissed over asks for the card again.
     doc.addEventListener("click", ({ target }) => {
       const pressed = target instanceof Element ? target.closest(HOVERABLE) : null;
-      if (!pressed || this.#dismissedOver === null || suggestionOfElement(pressed) !== this.#dismissedOver) return;
+      if (!pressed || !this.controller || !isShownIn(this.controller, pressed) || this.#dismissedOver === null || suggestionOfElement(pressed) !== this.#dismissedOver) return;
       this.#dismissedOver = null;
       this.#update();
     }, { signal: events.signal });
@@ -250,7 +250,7 @@ export class MolatSuggestionCard extends EditorElement {
    * the card then moves to the suggestion's new element, or to its text.
    */
   #anchorAtHovered(controller: EditorController, suggestion: PendingSuggestion, hovered: Element): { getBoundingClientRect(): DOMRect } {
-    const root = hovered.getRootNode() as ParentNode;
+    const root = hovered.closest(".molat-view") ?? (hovered.getRootNode() as ParentNode);
     let element = hovered;
     let atText: { getBoundingClientRect(): DOMRect } | null | undefined;
     return {

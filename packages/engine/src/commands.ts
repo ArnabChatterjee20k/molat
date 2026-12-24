@@ -3687,7 +3687,7 @@ export function replayAroundLater(
   // Out of work, or not exact: mapping decides (and is bounded itself).
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
-  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (mirrors.length === 0) return conflict(allGone(state.doc, own, later));
   const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
@@ -4826,7 +4826,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       id = parentId;
     }
   }
-  if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (undone.length === 0) return conflict(allGone(state.doc, own, later));
   // Everything else was removed since, by others: an empty line is left, as when someone removes the last block.
   if (siblingsOf(view(draft), null).length === 0) {
     const applied = addOperation(draft, { type: "insert_block", parentId: null, index: 0, block: { id: newBlockId(draft), type: state.schema.defaultBlock, content: [] } });
@@ -4854,7 +4854,34 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. */
+/**
+ * Says that nothing the step changed can be undone any more. `details.isNothingLeft` says that it is all gone, too. That
+ * takes proof: of everything the step did, it must be known on which text it was, and none of that may be anywhere in the
+ * document. Text it took away or moved, a block's type, and blocks without text leave none to look for.
+ */
+function allGone(doc: Doc, own: readonly ChainLink[], later: readonly ChainLink[]): MolatError {
+  const isNothingLeft = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
+    const traced: ChainLink[] = [];
+    const marks: Mark[] = [];
+    for (const link of own) {
+      const { op } = link.applied;
+      if (op.type === "insert_inline" || (op.type === "insert_block" && [...leavesOf([op.block])].every(({ content }) => content?.length))) traced.push(link);
+      else if ((op.type === "add_mark" && op.mark.type !== "deletion") || op.type === "remove_mark") {
+        // The text a mark was put on or taken off counts as the step's: followed as if it had been put in again.
+        const { blockId, from, to } = op;
+        if (op.type === "add_mark") marks.push(op.mark);
+        for (const again of [{ type: "remove_inline", blockId, offset: from, length: to - from }, { type: "insert_inline", blockId, offset: from, inlines: [{ text: " ".repeat(to - from) }] }] as const) traced.push({ ...link, applied: { op: again } });
+      } else return false;
+    }
+    return !new TextOrigin(traced, later).isStepLeftIn(doc, traced.flatMap(({ applied: { op } }) => [...textsIn(op).values()]), marks);
+  });
+  return { code: "target_gone", message: "Everything the step changed was removed since.", ...(isNothingLeft ? { details: { isNothingLeft } } : {}) };
+}
+
+/**
+ * Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. When the error's
+ * `details.cause.details.isNothingLeft` is true, an editor goes on to the step before it at once.
+ */
 export function discardHistoryStep(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
   return { ...state, history: dropNext(state.history, actor, stack) };
 }
