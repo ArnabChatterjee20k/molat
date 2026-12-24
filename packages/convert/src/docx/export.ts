@@ -2,7 +2,7 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, CalloutTone, Doc, ImageAlign, Inline, Mark, SuggestionsMode } from "@molat/engine";
-import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
+import { mathAsCode, mathBlockAsCode, texOf } from "@molat/engine/math";
 import { calloutTone, COMMENT_MARK, DELETION_MARK, type GridCell, imageAlign, imageCaption, INSERTION_MARK, isAuthor, isBlockSuggestion, isReviewId, isTextRun, tableGrid, type TableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -10,6 +10,8 @@ import { checkExportSize } from "../export-size.ts";
 import { calloutColors, calloutLabelType, withCalloutLabels } from "../callouts.ts";
 import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
+import { officeMathFor, officeMathNamespace } from "../math-writer.ts";
+import type { OfficeMath } from "../office-math.ts";
 import { isExportableHref } from "../url.ts";
 import { columnTwips, headingLevel, pictureExtent, pictureName, pictureSize } from "../writing.ts";
 import {
@@ -105,6 +107,8 @@ interface ExportContext {
   chartStandInRelId: string | undefined;
   /** The data of charts that keep it in a file. */
   readonly chartFiles: LoadedChartFiles;
+  /** Writes formulas; null when the document has none. */
+  readonly math: OfficeMath | null;
   readonly review: ReviewWriting;
 }
 
@@ -190,6 +194,7 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
     chartCount: 0,
     chartStandInRelId: undefined,
     chartFiles: await loadChartFiles(doc.blocks, options.loadChartFile),
+    math: await officeMathFor(doc.blocks),
     review: {
       threads: threadsById(options.threads ?? []),
       suggestionDates: new Map((options.suggestions ?? []).map((details) => [details.suggestion, details.createdAt])),
@@ -258,6 +263,7 @@ function writeDocxParts(doc: Doc, ctx: ExportContext): Record<string, string> {
         "xmlns:w14": ns.w14,
         "xmlns:w15": ns.w15,
         "xmlns:mc": ns.mc,
+        "xmlns:m": ctx.math ? officeMathNamespace : undefined,
         "mc:Ignorable": "w14 w15",
       },
       el("w:body", undefined, body + sectPr),
@@ -527,8 +533,7 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
     case "code_block":
       return codeBlockXml(block, place, ctx);
     case "math_block":
-      // Its TeX as code: Word's own math is a format of its own.
-      return codeBlockXml(mathBlockAsCode(block), place, ctx);
+      return equationXml(block, place, ctx) ?? codeBlockXml(mathBlockAsCode(block), place, ctx);
     case "horizontal_rule":
       return paragraphOf(block, { place, hasBottomBorder: true }, () => "", ctx);
     case "image":
@@ -901,7 +906,7 @@ function inlineXml(inline: Inline, ctx: ExportContext): string {
   // What is suggested for the text itself counts before what is suggested for its block.
   const deletion = changeOf(marks.find((mark) => mark.type === DELETION_MARK)) ?? review.paragraph?.deletion;
   const insertion = changeOf(marks.find((mark) => mark.type === INSERTION_MARK)) ?? review.paragraph?.insertion;
-  const run = changedRun((isDeleted) => runXml(inline, isDeleted), { insertion, deletion, move: review.paragraph?.move }, review);
+  const run = changedRun((isDeleted) => runXml(inline, isDeleted, ctx), { insertion, deletion, move: review.paragraph?.move }, review);
   const starts = run ? startStretches(threads, review) : threads.map((thread) => (review.startedThreads.has(thread) ? "" : startThread(review.threads.get(thread)!, review))).join("");
   if (threads.length === 0) return starts + run;
   const marker = ++review.endMarkerCount;
@@ -910,11 +915,20 @@ function inlineXml(inline: Inline, ctx: ExportContext): string {
   return starts + run + endMarker(marker);
 }
 
-function runXml(inline: Inline, isDeleted: boolean): string {
+/** The font Word sets equations in. */
+const mathRunProperties = (): string => el("w:rPr", undefined, el("w:rFonts", { "w:ascii": "Cambria Math", "w:hAnsi": "Cambria Math" }));
+
+/** An equation of its own; null when its TeX can't be drawn. */
+function equationXml(block: Block, place: Placement, ctx: ExportContext): string | null {
+  const xml = ctx.math?.xml(texOf(block.attrs), true, mathRunProperties);
+  return xml ? paragraphOf(block, { place }, () => changedRun(() => xml, ctx.review.paragraph ?? {}, ctx.review), ctx) : null;
+}
+
+function runXml(inline: Inline, isDeleted: boolean, ctx: ExportContext): string {
   if (isTextRun(inline)) return textRunXml(inline.text, inline.marks ?? [], isDeleted);
   if (inline.type === "hard_break") return el("w:r", undefined, runPropsXml(inline.marks ?? []) + el("w:br"));
   const formula = mathAsCode(inline);
-  if (formula) return textRunXml(formula.text, formula.marks ?? [], isDeleted);
+  if (formula) return ctx.math?.xml(formula.text, false, mathRunProperties) ?? textRunXml(formula.text, formula.marks ?? [], isDeleted);
   const attrs = inline.attrs ?? {};
   const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
   if (inline.type !== "mention") return label ? textRunXml(label, inline.marks ?? [], isDeleted) : "";
