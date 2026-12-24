@@ -13,6 +13,7 @@ import { blockNames, withStableIds } from "./stable-ids.ts";
 export function withListsByItems(base: FileDoc, theirs: FileDoc, schema: SchemaSpec): FileDoc {
   const listTypes = listTypesOf(schema);
   const [parentsInBase, parentsInTheirs] = [parentsOf(base.doc.blocks), parentsOf(theirs.doc.blocks)];
+  if (!listsOf(base.doc.blocks, listTypes).some(({ id }) => !parentsInTheirs.has(id))) return theirs;
   const isKnown = (id: BlockId): boolean => parentsInTheirs.has(id) && !theirs.unwritten.has(id) && !base.writtenTwice.has(id) && !theirs.writtenTwice.has(id);
 
   // By the text of an item whose id is no longer in the file: the list it was in, or null for more than one.
@@ -54,6 +55,10 @@ export function withListsByItems(base: FileDoc, theirs: FileDoc, schema: SchemaS
   const renamed = (blocks: readonly Block[]): Block[] => blocks.map((block) => ({ ...block, id: newIds.get(block.id) ?? block.id, ...(block.children ? { children: renamed(block.children) } : {}) }));
   const unwritten = new Set([...theirs.unwritten].filter((id) => !newIds.has(id)));
   return { ...withStableIds({ ...theirs.doc, blocks: renamed(theirs.doc.blocks) }, unwritten), writtenTwice: theirs.writtenTwice };
+}
+
+function listsOf(blocks: readonly Block[], listTypes: ReadonlySet<string>): Block[] {
+  return blocks.flatMap((block) => [...(listTypes.has(block.type) ? [block] : []), ...(block.children ? listsOf(block.children, listTypes) : [])]);
 }
 
 /** Every block's id with the block it is in, null at the top. */

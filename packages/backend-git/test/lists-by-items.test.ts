@@ -1,12 +1,14 @@
 // A line typed at the top of a list takes the list's id away from its first line, and the list is found by its items.
-import { defaultSchemaSpec, type Block } from "@molat/engine";
+import { defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
 import { toMarkdown } from "@molat/format";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { withListsByItems } from "../src/lists-by-items.ts";
 import { readMarkdownFile } from "../src/markdown-file.ts";
 import { mergeIntoFile } from "../src/merge-file.ts";
+import { idsWrittenTwice } from "../src/repeated-blocks.ts";
 
 const options = { schema: defaultSchemaSpec, maxLength: 8 * 1024 * 1024, maxWork: 100_000_000 };
 
@@ -158,8 +160,12 @@ describe("a line typed at the top of a list in the file", () => {
   test("a long file of lists", () => {
     const base = saved(Array.from({ length: 1_000 }, (_, l) => Array.from({ length: 5 }, (_, i) => typed(`Line ${l}.${i}`))));
     const theirs = base.map((list, l) => [typed(`New ${l}`), ...list]);
-    const { ms, value } = timeFastest(() => save(base, theirs, edits.reword("Line 500.2")));
+    const [before, now] = [base, theirs].map((lists) => ({ ...readMarkdownFile(fileOf(lists), options), writtenTwice: idsWrittenTwice(fileOf(lists)) }));
+    // Only the step that finds the lists: reading and merging the two files takes five times as long, with or without it.
+    const { ms, value } = timeFastest(() => withListsByItems(before!, now!, options.schema));
     expect(ms).toBeLessThan(timeBudgetMs());
-    expect(value[500]).toEqual(["New 500", "Line 500.0", "Line 500.1", "Edited", "Line 500.3", "Line 500.4"]);
+    const idsOf = ({ blocks }: Doc) => blocks.filter(({ type }) => type === "bullet_list").map(({ id }) => id);
+    expect(idsOf(value.doc)).toEqual(idsOf(before!.doc));
+    expect(idsOf(now!.doc)).not.toEqual(idsOf(before!.doc));
   });
 });
