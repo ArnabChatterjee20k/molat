@@ -25,16 +25,20 @@ export interface AppliedOperation {
   readonly copies?: readonly CopiedText[];
 }
 
-/** A stretch of inserted text that is a copy of struck text. */
+/** A stretch of inserted text that is a copy of struck text, or the text itself, taken from elsewhere. */
 export interface CopiedText {
   /** The line it was put in, and where it starts in what was put there. */
   readonly blockId: BlockId;
   readonly at: number;
   readonly length: number;
-  /** How many ops before this one the text was struck. */
+  /** How many ops before this one the text was struck. Below 0 in an undo or redo, which says where the text is once it is done. */
   readonly opsBack: number;
   /** The line that text is in, and where it starts in what that op struck there. */
   readonly from: Point;
+  /** Set for an undo or redo: then `from` is where that text is in its line, right after that op. */
+  readonly isInLine?: boolean;
+  /** Set when it wasn't struck but really taken out, as the actor's own new text is. */
+  readonly isTakenOut?: boolean;
 }
 
 /** What a run of operations changed, for schema checks after the run. */

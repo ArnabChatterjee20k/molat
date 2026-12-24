@@ -766,7 +766,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     }
     if (!blockOf(view, block.id)) return ok();
     const gone = plain(d, op);
-    if (gone.ok) noteLeavingBlock(d, mode, block, false);
+    if (gone.ok) noteLeavingBlock(d, mode, block, true);
     return gone;
   }
   if (block.type !== "table" && pending?.kind !== "move" && keepsFormerPlace(block)) {
@@ -784,7 +784,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   // A suggested type change goes with the removal: rejecting it gives back the block as it was.
   const before = pending?.kind === "set" && pending.previous ? { blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {} } : {};
   const marked = plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(d, block) });
-  if (marked.ok) noteLeavingBlock(d, mode, block, true);
+  if (marked.ok) noteLeavingBlock(d, mode, block, false);
   return marked.ok && pending?.kind === "set" ? fitItems(d, block.id) : marked;
 }
 
@@ -1299,15 +1299,15 @@ export const MAX_BLOCK_WORK = 50_000_000;
 /** Most blocks of the actor's own suggested splits one removal takes back. */
 const MAX_SPLITS_TAKEN_BACK = 1000;
 
-/** Notes a stretch of text that was just struck or taken out, for a change that puts it in elsewhere. `start` is where it is in what the latest op struck; null when it was taken out. */
-function noteLeaving(d: Draft, mode: SuggestionMode, blockId: BlockId, content: { readonly inlines: readonly Inline[]; readonly start: number }, { from, to }: TextRange, start: number | null): void {
+/** Notes a stretch of text that was just struck or taken out, for a change that puts it in elsewhere. `start` is where it is in what the latest op struck or took. */
+function noteLeaving(d: Draft, mode: SuggestionMode, blockId: BlockId, content: { readonly inlines: readonly Inline[]; readonly start: number }, { from, to }: TextRange, start: number, isTakenOut: boolean): void {
   if (!mode.leaving) return;
   const text = contentText(sliceContent(content.inlines, from - content.start, to - content.start));
-  mode.leaving.push({ blockId, offset: from, text, ...(start === null ? {} : { struckBy: { op: d.run.applied.length - 1, start } }) });
+  mode.leaving.push({ blockId, offset: from, text, takenBy: { op: d.run.applied.length - 1, start }, isTakenOut });
 }
 
 /** Notes the text of a block that was just suggested for removal, or removed, but not what was struck before. */
-function noteLeavingBlock(d: Draft, mode: SuggestionMode, root: Block, isStruckNow: boolean): void {
+function noteLeavingBlock(d: Draft, mode: SuggestionMode, root: Block, isTakenOut: boolean): void {
   if (!mode.leaving) return;
   const stack = [root];
   for (let next = stack.pop(); next; next = stack.pop()) {
@@ -1315,7 +1315,7 @@ function noteLeavingBlock(d: Draft, mode: SuggestionMode, root: Block, isStruckN
     let from = 0;
     for (const inline of next.content ?? []) {
       const to = from + inlineLength(inline);
-      if (!isStruck(inline)) noteLeaving(d, mode, next.id, { inlines: [inline], start: from }, { from, to }, isStruckNow ? from : null);
+      if (!isStruck(inline)) noteLeaving(d, mode, next.id, { inlines: [inline], start: from }, { from, to }, from, isTakenOut);
       from = to;
     }
     for (const child of next.children ?? []) stack.push(child);
@@ -1346,7 +1346,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
     if (deletion === undefined) deletion = mode.rangeDeletion ?? newSuggestionId();
     const marked = plain(d, { type: "add_mark", blockId: op.blockId, from: piece.from, to: piece.to, mark: { type: DELETION_MARK, attrs: { suggestion: deletion, author: authorOf(mode.actor) } } });
     if (!marked.ok) return marked;
-    noteLeaving(d, mode, op.blockId, across, piece, 0);
+    noteLeaving(d, mode, op.blockId, across, piece, 0, false);
   }
   // Right to left, so the offsets of the pieces still to remove stay valid.
   const removals = pieces.filter((piece) => piece.kind === "remove");
@@ -1355,7 +1355,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
     const piece = removals[i]!;
     const result = plain(d, { type: "remove_inline", blockId: op.blockId, offset: piece.from, length: piece.to - piece.from });
     if (!result.ok) return result;
-    noteLeaving(d, mode, op.blockId, across, piece, null);
+    noteLeaving(d, mode, op.blockId, across, piece, 0, true);
     removed += piece.to - piece.from;
   }
   mode.removedCount = removed;
