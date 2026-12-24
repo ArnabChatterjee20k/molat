@@ -69,14 +69,18 @@ test("the playground's other pages open from the hosted copy, and embeds says it
 test("every download button of the playground saves its file from the hosted copy (#994)", async ({ page }) => {
   const missing = missingFiles(page);
   for (const [path, button, file, start] of [
-    ["playground/", "Download EPUB", "document.epub", "PK"],
-    ["playground/", "Download ODT", "document.odt", "PK"],
+    ["playground/", "Word (.docx)", "document.docx", "PK"],
+    ["playground/", "PDF", "document.pdf", "%PDF"],
+    ["playground/", "OpenDocument (.odt)", "document.odt", "PK"],
+    ["playground/", "E-book (.epub)", "document.epub", "PK"],
     ["playground/present.html", "Download PDF", "deck.pdf", "%PDF"],
     ["playground/present.html", "Download PPTX", "deck.pptx", "PK"],
   ] as const) {
     await page.goto(path);
     const download = page.waitForEvent("download", { timeout: 10_000 });
-    await page.getByRole("button", { name: button, exact: true }).click();
+    const menu = page.getByRole("button", { name: "Download", exact: true });
+    if (path === "playground/") await menu.click();
+    await page.getByRole(path === "playground/" ? "menuitem" : "button", { name: button, exact: true }).click();
     // The page's errors say more than a download that never came.
     const saved = await download.catch(() => null);
     expect(missing, button).toEqual([]);
