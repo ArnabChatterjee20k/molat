@@ -1,7 +1,7 @@
 import { CHART_TYPES, ChartError, DATA_FILE_LIMITS, fetchChartData, isChartSource, isChartUrlSource, LIGHT_THEME, MAX_INLINE_CSV_LENGTH, parseChartDataFile, parseChartSource, readCsv, renderChart, suggestChart, type ChartDataFile, type ChartType, type Table } from "@molat/charts";
 import type { EditorController, JsonValue } from "@molat/engine";
 import "@ui-sdk/web/popover";
-import { CHART_EDIT_EVENT } from "./chart.ts";
+import { CHART_EDIT_EVENT, chartAtEnter } from "./chart.ts";
 import { findBlock } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { forgetUpload, type ImageUploader } from "./image-upload.ts";
@@ -411,13 +411,8 @@ export class MolatChartPanel extends EditorElement {
 
   /** Enter on a selected chart block opens the panel, before the editor treats it as typing. */
   readonly #onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
-    const controller = this.controller;
-    if (!controller || controller.selection.kind !== "blocks" || controller.selection.blockIds.length !== 1) return;
-    if (findBlock(controller.doc, controller.selection.blockIds[0]!)?.type !== "chart") return;
-    // The chart's own controls (Edit chart, Show data, the marks) handle their Enter.
-    if (event.composedPath().some((target) => target instanceof Element && target.localName === "molat-chart")) return;
-    if (this.edit()) {
+    const blockId = this.controller && chartAtEnter(event, this.controller);
+    if (blockId && this.edit(blockId)) {
       event.preventDefault();
       event.stopPropagation();
     }
