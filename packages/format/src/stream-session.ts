@@ -2,6 +2,7 @@ import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec, Transaction } from "@molat/engine";
 import { asTaskItem, createPartsReader, type MarkdownPartsReader, type MarkdownStreamOptions, type StreamedPart } from "./markdown/stream.ts";
 import { append } from "./append.ts";
+import { asPlainBlocks } from "./insertable.ts";
 import { holdsSuggestion, InsertedBlocks } from "./inserted-blocks.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
@@ -42,6 +43,7 @@ export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
 
 /**
  * An AI answer arriving as Markdown, inserted into the document as it becomes complete blocks.
+ * What the document can't hold is left out, or put in as plain text, and the answer goes on.
  * Only whole, schema-valid blocks are inserted, and a list grows item by item; the unfinished rest is `pending` plain text for the
  * UI to show. All inserts of a session are one undo step, as long as nothing else changes the document in between.
  * Inserted as suggestions, there is no undo step to join: the user's undo leaves the answer, and `cancel()` takes it out.
@@ -86,8 +88,14 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
     ...(options.blocks !== undefined ? { blocks: options.blocks } : {}),
   }, true);
-  return ok(new Session(controller, reader, anchor.value, options.asSuggestion?.author, options.actor));
+  return ok(new Session(controller, options.schema, reader, anchor.value, options.asSuggestion?.author, options.actor));
 }
+
+/** What goes into the document together: further items of the list written last, then blocks after it. */
+type InsertedPart = Pick<StreamedPart, "items" | "blocks">;
+
+/** The errors of a document that doesn't take a block as it is. Any other says that nothing can go in. */
+const refusals: ReadonlySet<string> = new Set(["schema_violation", "too_deep", "too_large", "invalid_operation"]);
 
 class Session implements StreamSession {
   state: StreamState = "streaming";
@@ -95,6 +103,7 @@ class Session implements StreamSession {
   readonly blockIds: BlockId[] = [];
   keptBlockIds: readonly BlockId[] = [];
   readonly #controller: EditorController;
+  readonly #schema: SchemaSpec;
   readonly #reader: MarkdownPartsReader;
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
@@ -124,8 +133,9 @@ class Session implements StreamSession {
   /** The actor of inserts and removals made while suggesting: not the editor's own actor, whose edits suggestion mode would rewrite. */
   readonly #streamActor: Actor;
 
-  constructor(controller: EditorController, reader: MarkdownPartsReader, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
+  constructor(controller: EditorController, schema: SchemaSpec, reader: MarkdownPartsReader, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
     this.#controller = controller;
+    this.#schema = schema;
     this.#reader = reader;
     this.#after = after;
     this.#author = author;
@@ -255,16 +265,58 @@ class Session implements StreamSession {
   /** Inserts what a reader call finished, then fails the session with the reader's error if there is one, or ends it when the answer was rejected. */
   #insert(read: StreamedPart): Result {
     if (this.#isRejected()) return this.#endCancelled();
+    const put = this.#putWhatFits(read);
+    if (!put.ok) return this.#fail(put.error);
+    if (read.error) return this.#fail(read.error);
+    this.#notify();
+    return ok();
+  }
+
+  /**
+   * Puts the items and blocks in the document. When it refuses them together, each half is tried alone, down to the ones
+   * at fault: those go in as plain text. Fails only when the document takes that neither, so something else is wrong.
+   */
+  #putWhatFits(part: InsertedPart): Result {
+    const put = this.#put(part);
+    if (put.ok || !refusals.has(put.error.code)) return put;
+    const { items, blocks } = part;
+    if (items.length + blocks.length > 1) {
+      const half = Math.ceil((items.length + blocks.length) / 2);
+      const first = this.#putWhatFits({ items: items.slice(0, half), blocks: blocks.slice(0, Math.max(0, half - items.length)) });
+      return first.ok ? this.#putWhatFits({ items: items.slice(half), blocks: blocks.slice(Math.max(0, half - items.length)) }) : first;
+    }
+    const item = items[0];
+    const plain = this.#plain((item ?? blocks[0])!);
+    if (item && plain.length > 0) {
+      const asItem = this.#put({ items: [{ ...item, children: plain }], blocks: [] });
+      if (asItem.ok || !refusals.has(asItem.error.code)) return asItem;
+    }
+    const asBlocks = plain.length > 0 ? this.#put({ items: [], blocks: plain }) : ok();
+    // Items that come later had their place in what wasn't put in.
+    if (!item || plain.length > 0) this.#list = null;
+    return asBlocks.ok ? asBlocks : put;
+  }
+
+  /** The block's text, as blocks any document takes. */
+  #plain(block: Block): Block[] {
+    return asPlainBlocks(block, this.#schema, () => createBlockId((id) => findBlock(this.#controller.doc, id) !== undefined));
+  }
+
+  /** Puts the items and blocks in the document as they are, or changes nothing. */
+  #put(part: InsertedPart): Result {
     const isSuggesting = this.#isSuggesting();
     const suggested = (block: Block): Block => (isSuggesting ? { ...block, suggestion: { kind: "insert", suggestion: this.#suggestion, author: authorOf(this.#suggestionAuthor()) } } : block);
     const doc = this.#controller.doc;
     const ops: Operation[] = [];
     let list = this.#list;
+    // The list these items belong to couldn't go in, so they are text as well.
+    const isListless = part.items.length > 0 && !list;
+    const read = isListless ? { items: [], blocks: [...part.items.flatMap((item) => this.#plain(item)), ...part.blocks] } : part;
     /** The list that gets more items, when nobody has changed it. */
     let untouchedList: BlockId | null = null;
     if (read.items.length > 0 && list) {
       const further = furtherItems(doc, list, read.items);
-      if (!further) return this.#fail({ code: "block_not_found", message: "The list the answer was being written in is gone.", fix: "Cancel the stream and start it again.", details: { blockId: list.id } });
+      if (!further) return fail("block_not_found", "The list the answer was being written in is gone.", "Cancel the stream and start it again.", { blockId: list.id });
       ops.push(...further.retype);
       // Suggested themselves too: the engine counts an item put in a suggested list later as not new with it, and rejecting would keep it.
       further.items.forEach((item, i) => ops.push({ type: "insert_block", parentId: list!.id, index: further.index + i, block: suggested(item) }));
@@ -277,7 +329,7 @@ class Session implements StreamSession {
       let index = 0;
       if (this.#after !== null) {
         const top = topIndexOf(doc, this.#after);
-        if (top === undefined) return this.#fail({ code: "block_not_found", message: "The block the answer was being inserted after is gone.", fix: "Cancel the stream and start it again.", details: { blockId: this.#after } });
+        if (top === undefined) return fail("block_not_found", "The block the answer was being inserted after is gone.", "Cancel the stream and start it again.", { blockId: this.#after });
         index = top + 1;
         previous = doc.blocks[top]!.id;
       }
@@ -290,7 +342,7 @@ class Session implements StreamSession {
       const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === doc;
       const before = this.#controller.version;
       const applied = this.#applyOwn({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}) });
-      if (!applied.ok) return this.#fail(applied.error);
+      if (!applied.ok) return applied;
       if (isSuggesting) this.#hasSuggested = true;
       else this.#hasDirect = true;
       if (!isSuggesting && this.blockIds.length > 0 && !joins) this.#isOneStep = false;
@@ -304,11 +356,9 @@ class Session implements StreamSession {
         this.#inserted.add(asHeld(block.id) ?? suggested(block), previous);
         previous = block.id;
       }
-      this.#list = list;
+      this.#list = isListless && part.blocks.length === 0 ? null : list;
       if (blocks.length > 0) this.#after = blocks[blocks.length - 1]!.id;
     }
-    if (read.error) return this.#fail(read.error);
-    this.#notify();
     return ok();
   }
 

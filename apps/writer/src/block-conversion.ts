@@ -1,6 +1,6 @@
 // Turning blocks into a list or a table: the agent answers with one, and the document shows it as a suggestion
 // beside the blocks it stands for, until someone accepts or rejects it. No DOM.
-import { agentBlockOf, blockHash, createBlockId, fail, findBlock, ok, runAgentEdit, topLevelHash } from "@molat/engine";
+import { agentBlockOf, blockHash, createBlockId, fail, findBlock, ok, runAgentEdit, topLevelHash, withOwnColumns } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Inline, Result, SchemaSpec, Selection } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 
@@ -87,12 +87,11 @@ export function suggestConversion(editor: Editor, target: BlocksToConvert, block
   return applied.ok ? ok(planned.value.suggestions![0]!) : applied;
 }
 
-/** The block with ids nobody uses yet: the ids in a model's answer may be those of blocks in the document. A table's cells name their column by its id. */
+/** The block with ids nobody uses yet: the ids in a model's answer may be those of blocks in the document. */
 function withNewIds(block: Block, doc: Doc): Block {
   const newIds = new Map(withDescendants(block).map(({ id }) => [id, createBlockId((candidate) => findBlock(doc, candidate) !== undefined)]));
   const renamed = (one: Block): Block => {
-    const column = one.type === "table_cell" ? newIds.get(String(one.attrs?.column)) : undefined;
-    return { ...one, id: newIds.get(one.id)!, ...(column !== undefined ? { attrs: { ...one.attrs, column } } : {}), ...(one.children ? { children: one.children.map(renamed) } : {}) };
+    return { ...one, id: newIds.get(one.id)!, ...(one.children ? { children: withOwnColumns(one, one.children.map(renamed)) } : {}) };
   };
   return renamed(block);
 }

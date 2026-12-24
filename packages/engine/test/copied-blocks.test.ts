@@ -1,7 +1,7 @@
 // Copying blocks from one editor and pasting them in another keeps everything on them, also what the schema doesn't know.
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { copiedBlocks, createEditor, defaultSchema, findBlock, validateDoc } from "../src/index.ts";
+import { copiedBlocks, createEditor, defaultSchema, findBlock, tableGrid, validateDoc } from "../src/index.ts";
 import type { Block, Editor, Inline, Selection } from "../src/index.ts";
 import { anchoredTable } from "./table-doc.ts";
 
@@ -242,4 +242,15 @@ it("copied blocks and what is cut add up to the document, wherever the selection
     expect(editor.doc).toEqual(before);
     expect(findBlock(editor.doc, "c")).toEqual(callout);
   }
+});
+
+it("a table inside a block of unknown type keeps its cells in their columns when pasted", () => {
+  const table = anchoredTable([["a", "b/c2"], ["c", "d", "e"]], "t");
+  const { editor, result } = pasteInNew([{ ...callout, children: [table] }]);
+  expect(result).toEqual({ ok: true });
+  const pasted = editor.doc.blocks.find((block) => block.type === "callout_v9")!.children![0]!;
+  expect(pasted.id).not.toBe(table.id);
+  const grid = tableGrid(pasted);
+  expect(grid.ok && grid.value.problems).toEqual([]);
+  expect(grid.ok && grid.value.cells.map(({ row, column, colspan }) => [row, column, colspan])).toEqual([[0, 0, 1], [0, 1, 2], [1, 0, 1], [1, 1, 1], [1, 2, 1]]);
 });

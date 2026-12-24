@@ -154,6 +154,7 @@ export {
   MAX_TABLE_COLUMNS,
   MAX_TABLE_SLOTS,
   tableGrid,
+  withOwnColumns,
 } from "./table.ts";
 export type { GridCell, TableGrid, TableProblem } from "./table.ts";
 export {

@@ -16,7 +16,9 @@ export function visiblePart(element: Element): Edges | null {
     [left, top] = [Math.max(left, edges.left), Math.max(top, edges.top)];
     [right, bottom] = [Math.min(right, edges.right), Math.min(bottom, edges.bottom)];
   };
-  cut({ left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight });
+  // What the page keeps free at its top is covered, by a toolbar that stays there for one.
+  const covered = Number.parseFloat(win.getComputedStyle(element.ownerDocument.documentElement).scrollPaddingTop) || 0;
+  cut({ left: 0, top: covered, right: win.innerWidth, bottom: win.innerHeight });
   for (let box = parentOf(element); box; box = parentOf(box)) {
     // The page's own scrolling is the window's.
     if (box === box.ownerDocument.body || box === box.ownerDocument.documentElement) break;
