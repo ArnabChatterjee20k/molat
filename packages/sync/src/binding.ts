@@ -2316,9 +2316,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // Without text that came right before it, the first of several lines: nobody else has that yet.
     const isAfterInsert = lastInsert?.blockId === lastSplit.blockId && lastInsert.offset + lastInsert.length === lastSplit.offset;
     const isNextLine = linesAt !== undefined && linesAt.key === after;
-    const own = isNextLine ? keyBetween(linesAt!.lowest, after) : keyForPlace(key, after, [indexOfShown(inner), isAfterInsert ? lastInsert!.offset : lastSplit.offset]);
-    if (own.length > longestPlaced) return key;
-    if (own !== key) linesAt = { lowest: isNextLine ? linesAt!.lowest : lowestForPlace(own), key: own };
+    const before = firstKeyOf(siblings[index - 1]!.order);
+    if (!isOrderKey(before)) return key;
+    // Below the key that anything else put there gets, so an item someone puts after this one comes after all its parts.
+    const below = keyBetween(before, key);
+    const own = isNextLine ? keyBetween(linesAt!.lowest, after) : keyForPlace(below, key, [indexOfShown(inner), isAfterInsert ? lastInsert!.offset : lastSplit.offset]);
+    if (own.length > longestPlaced || own === below) return key;
+    linesAt = { lowest: isNextLine ? linesAt!.lowest : lowestForPlace(own), key: own };
     return own;
   };
 

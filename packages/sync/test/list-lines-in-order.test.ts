@@ -60,6 +60,26 @@ describe("two people split one list item at the same moment", () => {
     }
   });
 
+  it("an item that the other person puts after the split one comes after both its parts", () => {
+    const added = item("new", "added");
+    const ways: Record<string, (editor: Editor) => void> = {
+      inserts: (editor) => ok(editor.apply({ ops: [{ type: "insert_block", parentId: "L", index: 1, block: added }], actor: editor.actor })),
+      moves: (editor) => ok(editor.apply({ ops: [{ type: "move_block", blockId: "z-item", parentId: "L", index: 1 }], actor: editor.actor })),
+      outdents: (editor) => {
+        putCaret(editor, "n", 0);
+        ok(editor.run("outdent"));
+      },
+    };
+    for (const [way, put] of Object.entries(ways)) for (const lines of [[], ["a", "b", "c"]]) for (const who of [0, 1] as const) {
+      const pair = new Pair([list("L", item("p", TEXT, ...(way === "outdents" ? [list("N", item("n", "nested"))] : [])), item("y", "next"), item("z", "last"))]);
+      put(pair.sides[who].editor);
+      putLines(pair.sides[who === 0 ? 1 : 0].editor, 4, lines);
+      expectSame(pair);
+      const after = { inserts: ["added", "next", "last"], moves: ["last", "next"], outdents: ["nested", "next", "last"] }[way]!;
+      expect(textsOf(pair.sides[0].editor.doc), `${way}, ${lines.length} lines, ${who}`).toEqual([...`${TEXT.slice(0, 4)}${asText(lines)}${TEXT.slice(4)}`.split("\n"), ...after]);
+    }
+  });
+
   it("also between items that were split off before", () => {
     eachTwoPlaces((first, second, who) => {
       const pair = new Pair([list("L", item("p", `${TEXT}next`))]);
