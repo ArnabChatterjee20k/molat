@@ -1,6 +1,7 @@
 // A block-by-block merge of the editor's document into a document file that changed outside the editor. Shared by the local and GitHub stores.
 import { isBackendError } from "@molat/backend";
 import type { Doc } from "@molat/engine";
+import { withListsByItems } from "./lists-by-items.ts";
 import { readMarkdownFile, writeMarkdownFile, type MarkdownFileReadOptions } from "./markdown-file.ts";
 import { mergeByBlock, type BlockMerge } from "./merge-blocks.ts";
 import { editsUnsureBlock, idsWrittenTwice } from "./repeated-blocks.ts";
@@ -16,7 +17,7 @@ export function mergeIntoFile(baseText: string, ours: Doc, currentText: string, 
     // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
     const normalisedOurs = writeMarkdownFile(ours, "", readOptions).doc;
     const base = { ...readMarkdownFile(baseText, readOptions), writtenTwice: idsWrittenTwice(baseText) };
-    const theirs = { ...readMarkdownFile(currentText, readOptions), writtenTwice: idsWrittenTwice(currentText) };
+    const theirs = withListsByItems(base, { ...readMarkdownFile(currentText, readOptions), writtenTwice: idsWrittenTwice(currentText) }, readOptions.schema);
     if (editsUnsureBlock(base, normalisedOurs, theirs)) return null;
     const merge = mergeByBlock(base.doc, normalisedOurs, theirs.doc, readOptions.schema);
     return merge && withoutStandIn(merge, theirs.doc, currentText);
