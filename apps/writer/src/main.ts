@@ -24,7 +24,7 @@ import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
-import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
+import { collectAnswer, createProviderModel, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
   interface Window {
@@ -187,7 +187,6 @@ function demoNote(task: BlocksTask, model: WriterModel): string {
   return task.kind === "draft" ? ` The demo model always writes this sample.${next}` : ` The demo model always adds this sample text.${next}`;
 }
 
-for (const choice of providerChoices) providerField.append(new Option(choice, choice));
 byId<HTMLFormElement>("key-form").addEventListener("submit", (event) => {
   event.preventDefault();
   apiKey = keyField.value.trim();

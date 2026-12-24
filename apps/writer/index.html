@@ -112,6 +112,9 @@
         const presses = window.earlyPresses;
         let isSlow = false;
         let hasFailed = false;
+        // Where the person was at the last kept press.
+        let focused = null;
+        let scrolledTo = 0;
         const tell = () => {
           const line = document.getElementById("loading");
           const text = hasFailed
@@ -123,6 +126,17 @@
         const takeBack = (isAll) => {
           for (const id of [...presses]) if (isAll || id !== "key-use") presses.delete(id);
         };
+        /** Shows the fields of the chosen start, as main.ts does later. Returns whether others were shown until now. */
+        const showStart = () => {
+          const start = document.querySelector('input[name="start-from"]:checked')?.value ?? "brief";
+          let isChanged = false;
+          for (const part of document.querySelectorAll("[data-start]")) {
+            const isHidden = !part.dataset.start.split(" ").includes(start);
+            if (part.hidden !== isHidden) isChanged = true;
+            part.hidden = isHidden;
+          }
+          return isChanged;
+        };
         const whileLoading = (type, listener) =>
           window.addEventListener(type, (event) => {
             if (page.hasAttribute("data-ready")) return;
@@ -133,20 +147,38 @@
           // The key form's own submit would load the page anew.
           event.preventDefault();
           takeBack(id.startsWith("key-"));
-          if (!hasFailed) presses.add(id);
+          // A draft is made from the field the person saw.
+          if (hasFailed || (id === "draft" && showStart())) return;
+          presses.add(id);
+          focused = document.activeElement;
+          scrolledTo = window.scrollY;
         };
         whileLoading("click", (event) => {
           const button = event.target.closest("#try-it, #draft, #add-key, #key-use, #key-remove");
           if (button) keep(event, button.id);
-          else if (event.target.closest("summary")) takeBack(false);
+          else takeBack(false);
+        });
+        // Carried out later, a press could move someone who went on from where they are now. Coming back to the window isn't going on.
+        whileLoading("focusin", (event) => {
+          if (event.target !== focused) takeBack(false);
+        });
+        // The browser itself can move the page a little while it loads.
+        whileLoading("scroll", () => {
+          if (Math.abs(window.scrollY - scrolledTo) > 10) takeBack(false);
         });
         whileLoading("keydown", (event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.id === "brief") keep(event, "draft");
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && ["brief", "outline"].includes(event.target.id)) keep(event, "draft");
         });
         // Typing, and choosing what to start from.
-        whileLoading("input", (event) => takeBack(event.target.closest("#key-form") !== null));
+        whileLoading("input", (event) => {
+          takeBack(event.target.closest("#key-form") !== null);
+          if (event.target.name === "start-from") showStart();
+        });
+        // The browser may bring back an earlier choice.
+        whileLoading("readystatechange", showStart);
         whileLoading("error", (event) => {
-          if (!(event.target instanceof HTMLScriptElement)) return;
+          // Not one that a browser extension added.
+          if (!(event.target instanceof HTMLScriptElement) || event.target.type !== "module") return;
           hasFailed = true;
           takeBack(true);
         });
@@ -165,7 +197,7 @@
       <details class="model">
         <summary>Model</summary>
         <form id="key-form" autocomplete="off">
-          <label>Provider <select id="provider"></select></label>
+          <label>Provider <select id="provider"><option>anthropic</option><option>openai</option><option>gemini</option></select></label>
           <label>Model (optional) <input id="model-name" type="text" autocomplete="off" spellcheck="false" /></label>
           <label>API key <input id="key" type="password" autocomplete="off" spellcheck="false" data-1p-ignore /></label>
           <div class="row">
@@ -206,7 +238,7 @@
 - How to turn it on</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
         </div>
-        <p class="demo-note" id="demo-note">The demo model always writes the same sample about offline sync, whatever the brief. <button type="button" id="add-key">Add a key</button> for text from your own.</p>
+        <p class="demo-note" id="demo-note" data-start="brief">The demo model always writes the same sample about offline sync, whatever the brief. <button type="button" id="add-key">Add a key</button> for text from your own.</p>
         <div class="open-document" data-start="document" hidden>
           <button type="button" class="molat-button primary" id="open-document">Choose a file…</button>
           <input type="file" id="document-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />

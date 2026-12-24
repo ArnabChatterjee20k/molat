@@ -49,6 +49,8 @@ test("writing on, or choosing something else, after an early press takes it back
     () => page.locator("#brief").pressSequentially("More"),
     () => page.getByRole("radio", { name: "An outline" }).check(),
     () => page.getByText("Model", { exact: true }).click(),
+    () => page.locator("#outline").click(),
+    () => page.keyboard.press("Shift+Tab"),
   ]) {
     await press();
     await expect(loading).toHaveText(kept);
@@ -118,4 +120,85 @@ test("when the script can't be loaded the page says so", async ({ page, inputMod
   await expect(page.locator("#loading")).toHaveText(failed);
   await page.getByRole("button", { name: "Draft", exact: true }).click();
   await expect(page.locator("#loading")).toHaveText(failed);
+});
+
+/** Answers for every provider with an error, and gives the hosts that were asked. */
+async function askedHosts(page: Page): Promise<string[]> {
+  const hosts: string[] = [];
+  await page.route(/^https:/, (route) => {
+    hosts.push(new URL(route.request().url()).host);
+    return route.fulfill({ status: 401, json: {} });
+  });
+  return hosts;
+}
+
+for (const [provider, host] of [["openai", "api.openai.com"], [null, "api.anthropic.com"]] as const) {
+  test(`an early key with ${provider ?? "no provider"} chosen, then Draft, goes only to the provider shown`, async ({ page, inputMode }) => {
+    const hosts = await askedHosts(page);
+    const letThrough = await openWithoutScript(page, inputMode);
+    await page.getByText("Model", { exact: true }).click();
+    if (provider) await page.locator("#provider").selectOption(provider);
+    await expect(page.locator("#provider")).toHaveValue(provider ?? "anthropic");
+    await page.locator("#key").fill("test-key");
+    await page.getByRole("button", { name: "Use key" }).click();
+    await page.getByRole("button", { name: "Draft", exact: true }).click();
+    await letThrough();
+    await expect(page.locator("#status")).toContainText("HTTP 401");
+    expect([...new Set(hosts)]).toEqual([host]);
+    await expect(page.locator("#model-badge")).toHaveText(`${provider ?? "anthropic"} (your key)`);
+  });
+}
+
+test("another provider chosen after an early Use key takes the key back", async ({ page, inputMode }) => {
+  const hosts = await askedHosts(page);
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByText("Model", { exact: true }).click();
+  await page.locator("#key").fill("test-key");
+  await page.getByRole("button", { name: "Use key" }).click();
+  await page.locator("#provider").selectOption("gemini");
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await letThrough();
+  await waitUntilIdle(page);
+  await expect(page.locator("#model-badge")).toHaveText("Demo model");
+  expect(hosts).toEqual([]);
+});
+
+test("an early Draft from an outline has the outline typed in the field shown", async ({ page, inputMode }) => {
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByRole("radio", { name: "An outline" }).check();
+  await expect(page.locator("#brief")).toBeHidden();
+  await page.locator("#outline").fill("- Kettles\n- Teapots");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await letThrough();
+  await waitUntilIdle(page);
+  await expect(surface(page).getByRole("heading", { name: "Teapots" })).toBeVisible();
+});
+
+test("with a document chosen there is no Draft to press early", async ({ page, inputMode }) => {
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByRole("radio", { name: "A document you have" }).check();
+  await expect(page.getByRole("button", { name: "Draft", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Choose a file…" }).first()).toBeVisible();
+  await letThrough();
+  await expect(page.getByRole("button", { name: "Draft", exact: true })).toBeHidden();
+});
+
+test("Add a key, then a click into the brief: the focus stays in the brief", async ({ page, inputMode }) => {
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByRole("button", { name: "Add a key" }).click();
+  await page.locator("#brief").click();
+  await letThrough();
+  await expect(page.locator("#brief")).toBeFocused();
+  await expect(page.locator("#key")).toBeHidden();
+});
+
+test("scrolling on after an early press takes it back, and the page stays where it is", async ({ page, inputMode }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await expect(page.locator("#loading")).toHaveText(kept);
+  await page.mouse.wheel(0, -2000);
+  await expect(page.locator("#loading")).toHaveText("Loading the editor…");
+  await letThrough();
+  expect(await page.evaluate(() => [window.molatWriter.isBusy(), window.molatWriter.changes.length, window.scrollY])).toEqual([false, 0, 0]);
 });
