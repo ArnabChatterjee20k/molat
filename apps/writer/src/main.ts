@@ -214,6 +214,21 @@ function say(text: string): void {
   statusLine.textContent = text;
 }
 
+// The toolbar has more rows in a narrow window. What scrolls into view stops below it.
+const toolbar = byId("toolbar");
+const toolbarHeight = (): number => toolbar.firstElementChild?.getBoundingClientRect().height ?? 0;
+new ResizeObserver(() => document.documentElement.style.setProperty("--toolbar-height", `${toolbarHeight()}px`)).observe(toolbar.parentElement!);
+
+/** Scrolls to a place in the text that is off screen: on a phone, the buttons and the text they write in don't fit together. */
+function bringIntoView(place: Point): void {
+  const at = element.view?.rectOf({ kind: "text", anchor: place, head: place });
+  if (!at) return;
+  // Less than the window while a keyboard is up.
+  const seen = window.visualViewport ?? { offsetTop: 0, height: window.innerHeight };
+  const y = at.y - seen.offsetTop;
+  if (y < toolbarHeight() || y > seen.height * 0.75) window.scrollBy({ top: y - seen.height / 3, behavior: "instant" });
+}
+
 /** `place` is where the agent starts writing, when it writes in the text. */
 function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = null): void {
   active = run;
@@ -289,7 +304,9 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
   const stopWatching = session.subscribe(() => {
     if (session.state === "cancelled") abort.abort();
   });
-  begin(`${label}${skillNote(on)}`, { cancel: () => void session.cancel(), usesStatus: true }, actor, placeToStart(at));
+  const place = placeToStart(at);
+  begin(`${label}${skillNote(on)}`, { cancel: () => void session.cancel(), usesStatus: true }, actor, place);
+  if (place) bringIntoView(place);
   let message = "";
   try {
     const result = await session.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
@@ -412,6 +429,9 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
       if (finished.ok) {
         await saveNote(replacement.suggestion, askedFor(what, on)).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
+        // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
+        const { selection } = editor;
+        if (selection.kind === "text" && selection.head.blockId === target.blockId) bringIntoView(selection.head);
       } else message = finished.error.message;
     }
   } catch (error) {

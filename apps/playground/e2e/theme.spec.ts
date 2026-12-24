@@ -135,3 +135,25 @@ test("the dots and swatches of a chart's tooltip follow the page's scheme", asyn
     await page.locator("html").evaluate((html) => html.style.removeProperty("color-scheme"));
   }
 });
+
+test("on a dark page a selected equation is outlined in the accent colour, and a menu opened after typing has no ring", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await openDemo(page, "dark");
+  await page.locator("#pane-a math").first().click();
+  const accent = await page.locator("#pane-a").evaluate((editor) => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--molat-accent)";
+    editor.append(probe);
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  });
+  await expect(page.locator("#pane-a .molat-selected").first()).toHaveCSS("outline-color", accent);
+  await page.keyboard.press("Escape");
+  await page.locator("#pane-a").getByText("This is a callout").click();
+  await page.keyboard.type("x");
+  await page.locator("section.pane:has(#pane-a) molat-block-menu .molat-block-options-button, section.pane:has(#pane-a) molat-block-menu button:visible").first().click();
+  const menu = page.locator("section.pane:has(#pane-a) molat-block-menu ui-menu-content");
+  await expect(menu).toBeFocused();
+  await expect(menu).toHaveCSS("outline-style", "none");
+});

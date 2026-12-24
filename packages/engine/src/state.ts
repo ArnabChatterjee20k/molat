@@ -393,7 +393,7 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const history = options.dryRun
     ? state.history
     : elsewhere
-    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors), elsewhere: elsewhere.changes }
+    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors, false, true), elsewhere: elsewhere.changes }
     : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 
