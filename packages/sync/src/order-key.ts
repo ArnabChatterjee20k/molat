@@ -67,9 +67,39 @@ export function keyForPlace(key: string, after: string | null, place: readonly n
   return key;
 }
 
-/** The lowest key for the place that `keyForPlace` made `key` for. */
-export function lowestForPlace(key: string): string {
-  return key.slice(0, -1) + digits[1]!;
+/** The gap, and the line and offset in it, that a key was made for with `keyForPlace` or `keyInGap`; null for any other key. */
+export function placeIn(key: string): { readonly gap: string; readonly place: readonly [line: number, offset: number] } | null {
+  if (key.length > longestPlaced || !isOrderKey(key)) return null;
+  let found: ReturnType<typeof placeIn> = null;
+  for (let start = 2; start < key.length; start++) {
+    const line = counterAt(key, start);
+    const offset = line && counterAt(key, line.end);
+    if (!offset || !isOrderKey(key.slice(0, start))) continue;
+    const read = { gap: key.slice(0, start), place: [line!.value, offset.value] } as const;
+    // A gap's own key can end like a place does. The first key for a place has only the middle digit after it.
+    if (key.slice(offset.end) === digits[base >> 1]) return read;
+    found ??= read;
+  }
+  return found;
+}
+
+/** A key between `before` and `after` for another place in a gap that `placeIn` gave, or null when they leave no room for it. */
+export function keyInGap(gap: string, place: readonly [line: number, offset: number], before: string, after: string | null): string | null {
+  const start = gap + place.map(counter).join("");
+  const [lowest, middle, highest] = [start + digits[1]!, start + digits[base >> 1]!, start + top];
+  if (before < middle && (after === null || middle < after)) return middle;
+  if (before >= highest || (after !== null && after <= lowest)) return null;
+  // There is one for the same place already.
+  return keyBetween(before > lowest ? before : lowest, after !== null && after < highest ? after : highest);
+}
+
+function counterAt(key: string, start: number): { readonly value: number; readonly end: number } | null {
+  const length = key.charCodeAt(start) - "a".charCodeAt(0) + 1;
+  const end = start + 1 + length;
+  if (!(length > 0 && end < key.length)) return null;
+  let value = 0;
+  for (let i = start + 1; i < end; i++) value = value * base + digits.indexOf(key[i]!);
+  return Number.isSafeInteger(value) ? { value, end } : null;
 }
 
 /** A whole number as digits that sort as the number does. */

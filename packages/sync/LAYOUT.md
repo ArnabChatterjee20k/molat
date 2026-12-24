@@ -416,9 +416,12 @@ between the two until it no longer does. Example: the item `a0` has nothing afte
 Its first line is split at 8: `a0V`, `a0`, `a8` and `V` make `a0Va0a8V`. An item that someone else puts after the
 split one gets `a1`, so it comes after both halves.
 
-This holds for one Enter each. When one person presses Enter several times in an item before the other's change
-arrives, only the first new item gets such a key from the item both split, so the later ones can still mix with the
-other person's.
+An item next to one that has such a key goes in the same gap (`placeIn`, `keyInGap`). Split off that one, its place is
+the other's plus the offset in it: Enter at 2 in the item `a0Va0a8V` gives `a0Va0aAV`. Split off the item above it,
+its place is counted there as usual. So all the items that people split off one item sort by their places in it,
+however often each pressed Enter. For a place that has a key already, the new one goes right before or after that,
+with other digits in place of the `V`. Text that someone types in a new item before splitting it again counts too,
+though the other person doesn't have it: then lines can still mix.
 
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same

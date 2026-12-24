@@ -1,7 +1,7 @@
 // Two people split one list item at the same moment. The new items stay in reading order, whatever ids they get (#1043).
 import { describe, expect, it } from "vitest";
 import { contentText, textBlocks, type Block, type Doc, type Editor } from "@molat/engine";
-import { isOrderKey, keyBetween, keyForPlace, longestPlaced } from "../src/order-key.ts";
+import { isOrderKey, keyBetween, keyForPlace, keyInGap, longestPlaced, placeIn } from "../src/order-key.ts";
 import { Pair } from "./support/editor-pair.ts";
 
 const TEXT = "one two three";
@@ -60,6 +60,31 @@ describe("two people split one list item at the same moment", () => {
     }
   });
 
+  it("several Enters each while apart, in any order: the lines are in reading order for both", () => {
+    const text = "ABCDE";
+    const places = [0, 1, 2, 3, 4, 5];
+    const orders = (count: number): number[][] => (count === 0 ? [[]] : orders(count - 1).flatMap((some) => places.filter((place) => !some.includes(place)).map((place) => [...some, place])));
+    /** Presses Enter before the letter at each of these places in turn, wherever that is by then. */
+    const pressEnters = (editor: Editor, at: readonly number[]): void => {
+      for (const place of at) {
+        const letter = text[place - 1];
+        const line = letter === undefined ? { id: "p", content: [] } : [...textBlocks(editor.doc)].find((block) => contentText(block.content ?? []).includes(letter))!;
+        putCaret(editor, line.id, letter === undefined ? 0 : contentText(line.content ?? []).indexOf(letter) + 1);
+        ok(editor.run("splitBlock"));
+      }
+    };
+    let count = 0;
+    for (const [ann, ben] of [[2, 1], [1, 2], [2, 2], [3, 1]] as const) for (const first of orders(ann)) for (const second of orders(ben)) {
+      if (first.some((place) => second.includes(place)) || (ann + ben === 4 && count++ % 3 !== 0)) continue;
+      const pair = new Pair([list("L", item("p", text), item("z", "last"))]);
+      pressEnters(pair.sides[0].editor, first);
+      pressEnters(pair.sides[1].editor, second);
+      expectSame(pair);
+      const cuts = [...first, ...second].sort((a, b) => a - b);
+      expect(textsOf(pair.sides[0].editor.doc), `${first} and ${second}`).toEqual([...[0, ...cuts].map((from, i) => text.slice(from, cuts[i])), "last"]);
+    }
+  });
+
   it("an item that the other person puts after the split one comes after both its parts", () => {
     const added = item("new", "added");
     const ways: Record<string, (editor: Editor) => void> = {
@@ -77,6 +102,21 @@ describe("two people split one list item at the same moment", () => {
       expectSame(pair);
       const after = { inserts: ["added", "next", "last"], moves: ["last", "next"], outdents: ["nested", "next", "last"] }[way]!;
       expect(textsOf(pair.sides[0].editor.doc), `${way}, ${lines.length} lines, ${who}`).toEqual([...`${TEXT.slice(0, 4)}${asText(lines)}${TEXT.slice(4)}`.split("\n"), ...after]);
+    }
+  });
+
+  it("also after an item that was split off before", () => {
+    for (const who of [0, 1] as const) for (const follows of [true, false]) {
+      const pair = new Pair([list("L", item("p", TEXT), ...(follows ? [item("z", "last")] : []))]);
+      const [one, other] = [pair.sides[who].editor, pair.sides[who === 0 ? 1 : 0].editor];
+      putLines(one, 4, []);
+      pair.settle();
+      const second = [...textBlocks(one.doc)][1]!.id;
+      ok(one.apply({ ops: [{ type: "insert_block", parentId: "L", index: 2, block: item("new", "added") }], actor: one.actor }));
+      putCaret(other, second, 4);
+      ok(other.run("splitBlock"));
+      expectSame(pair);
+      expect(textsOf(one.doc)).toEqual(["one ", "two ", "three", "added", ...(follows ? ["last"] : [])]);
     }
   });
 
@@ -151,5 +191,32 @@ describe("keyForPlace", () => {
       expect(each > (i === 0 ? before : keys[i - 1]!)).toBe(true);
       if (after !== null) expect(each < after, `${each} ${after}`).toBe(true);
     }
+  });
+});
+
+describe("placeIn", () => {
+  it("reads the place back from a key that keyForPlace made", () => {
+    for (const [before, after] of [["a0", null], ["a0", "a1"], ["a0V", "a1"], ["b12", null], ["Zz", "a0"]] as const) {
+      for (const line of [0, 1, 62]) for (const offset of [0, 9, 61, 62, 3844, 1_000_000]) {
+        const key = keyForPlace(keyBetween(before, after), after, [line, offset]);
+        const place = placeIn(key)!;
+        expect(place.place).toEqual([line, offset]);
+        expect(keyInGap(place.gap, [line, offset], before, after)).toBe(key);
+        // Others for the same place go right before or after it, before those for the next.
+        const next = keyInGap(place.gap, [line, offset + 1], before, after)!;
+        const later = keyInGap(place.gap, [line, offset], key, after)!;
+        const earlier = keyInGap(place.gap, [line, offset], before, key)!;
+        expect([earlier, key, later, next]).toEqual([earlier, key, later, next].sort());
+        expect(new Set([earlier, key, later, next]).size).toBe(4);
+        // A gap's own key can end like a place: then only the first key for a place tells them apart.
+        if (before !== "a0V") expect([placeIn(earlier), placeIn(later)]).toEqual([place, place]);
+        expect(keyInGap(place.gap, [line, offset], next, after)).toBe(null);
+      }
+    }
+  });
+
+  it.each(["", "V", "a0", "a0V", "a0a0a", "a0a0aV", "a1a!a0V", "a1z0V", `a1a0a${"z".repeat(5000)}V`, "a1i~~~~~~~~~a0V"])("says that %j has none, or gives numbers that make a key", (key) => {
+    const place = placeIn(key);
+    if (place) expect(isOrderKey(keyInGap(place.gap, place.place, "a0", null) ?? "a0")).toBe(true);
   });
 });

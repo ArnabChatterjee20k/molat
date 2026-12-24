@@ -58,7 +58,7 @@ import {
 import { atomSpans, isHidingAny, shownContent, shownFormsOf, type AtomSpan, type ContentLimits, type TypeAndAttrs } from "./shown-form.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
-import { isOrderKey, keyBetween, keyForPlace, keysBetween, longestPlaced, lowestForPlace } from "./order-key.ts";
+import { isOrderKey, keyBetween, keyForPlace, keyInGap, keysBetween, longestPlaced, placeIn } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, firstKeyOf, isSameKey, type Placement, type Placer, type RemovedContainers, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { ComposedEdit } from "./composed-edit.ts";
@@ -2291,8 +2291,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** The last split of the local change being written, until something else is put in: a new item can be for what it split off. */
   let lastSplit: { readonly blockId: BlockId; readonly offset: number } | undefined;
-  /** The key it last gave an item for such a split, and the lowest one for that place: more lines put in there go between them. */
-  let linesAt: { readonly lowest: string; readonly key: string } | undefined;
   /** The last text that change put in. */
   let lastInsert: { readonly blockId: BlockId; readonly offset: number; readonly length: number } | undefined;
   /**
@@ -2315,15 +2313,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (inner === child || siblings[index - 1]?.id !== child || (after !== null && !isOrderKey(after))) return key;
     // Without text that came right before it, the first of several lines: nobody else has that yet.
     const isAfterInsert = lastInsert?.blockId === lastSplit.blockId && lastInsert.offset + lastInsert.length === lastSplit.offset;
-    const isNextLine = linesAt !== undefined && linesAt.key === after;
+    const line = indexOfShown(inner);
+    const offset = isAfterInsert ? lastInsert!.offset : lastSplit.offset;
+    // Next to an item that was split off before: the place in the item they all come from.
     const before = firstKeyOf(siblings[index - 1]!.order);
     if (!isOrderKey(before)) return key;
-    // Below the key that anything else put there gets, so an item someone puts after this one comes after all its parts.
-    const below = keyBetween(before, key);
-    const own = isNextLine ? keyBetween(linesAt!.lowest, after) : keyForPlace(below, key, [indexOfShown(inner), isAfterInsert ? lastInsert!.offset : lastSplit.offset]);
-    if (own.length > longestPlaced || own === below) return key;
-    linesAt = { lowest: isNextLine ? linesAt!.lowest : lowestForPlace(own), key: own };
-    return own;
+    const above = placeIn(before);
+    const below = after === null ? null : placeIn(after);
+    // Else right below the key that anything else put there gets, so an item someone puts after this one comes after all its parts.
+    const gap = keyBetween(before, key);
+    const own =
+      (above && keyInGap(above.gap, line === 0 ? [above.place[0], above.place[1] + offset] : [above.place[0] + line, offset], before, after)) ??
+      (below && (keyInGap(below.gap, [line, offset], before, after) ?? keyInGap(below.gap, below.place, before, after))) ??
+      keyForPlace(gap, key, [line, offset]);
+    return own.length > longestPlaced || own === gap ? key : own;
   };
 
   const applyOne = (op: Operation): void => {
@@ -3082,7 +3085,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     storedOtherwise.clear();
     straysInside = undefined;
     lastSplit = undefined;
-    linesAt = undefined;
     lastInsert = undefined;
     keptKeys.clear();
     const renamed = new Set<BlockId>();
