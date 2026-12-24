@@ -56,6 +56,38 @@ function pageScriptsStayApart(): Plugin {
   };
 }
 
+/** What asks ui-sdk to show a menu or dialog as a sheet from the edge of the screen: an attribute or a property. */
+const asksForSheet = /\bpresentation\s*=\s*\\?["'`](?:sheet|auto)\b|setAttribute\(\s*["'`]presentation["'`]|\bpresentation:\s*["'`](?:sheet|auto)["'`]/;
+
+/**
+ * Leaves out ui-sdk's sheets (14 KiB in gzip). ui-sdk loads them only for a component with `presentation="sheet"` or
+ * "auto", which none of ours has, but the service worker fetched them for every visitor. Fails the build when some code
+ * asks for one, or when ui-sdk loads them in another way: then take this plugin out, or look again.
+ */
+function withoutSheets(): Plugin {
+  const loader = /@ui-sdk\/core\/dist\/foundation\/popups\/presentation\.js$/;
+  const load = 'import("./sheet-presentation.js")';
+  return {
+    name: "molat-without-sheets",
+    apply: "build",
+    transform(code, id) {
+      const path = id.split("?")[0]!;
+      if (loader.test(path)) {
+        if (!code.includes(load)) this.error(`${path} loads its sheets in another way than withoutSheets in vite.config.ts expects.`);
+        return { code: code.replace(load, 'Promise.reject(new Error("This build has no sheets."))'), map: null };
+      }
+      if (!path.includes("/node_modules/") && asksForSheet.test(code)) this.error(`${path} asks for a sheet, which this build leaves out. Take withoutSheets out of vite.config.ts.`);
+      return null;
+    },
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        const sheet = output.type === "chunk" ? output.moduleIds.find((id) => id.endsWith("/popups/sheet-presentation.js")) : undefined;
+        if (sheet) this.error(`${sheet} is in the build, though withoutSheets in vite.config.ts leaves it out.`);
+      }
+    },
+  };
+}
+
 /** Every page of the playground that a build holds; bench.html is for the benchmarks only. */
 const pages = ["index", "editing", "suggestions", "embeds", "present", "presenter", "offline"];
 
@@ -90,7 +122,7 @@ export default defineConfig({
   // Every page in this folder, not only the built ones: a dependency first found when a page opens makes the dev server
   // reload every open page, which broke other e2e tests now and then (#718).
   optimizeDeps: { entries: ["*.html"] },
-  plugins: [pageScriptsStayApart(), precacheServiceWorker(), inputsOfBrowserTests()],
+  plugins: [pageScriptsStayApart(), withoutSheets(), precacheServiceWorker(), inputsOfBrowserTests()],
   // Set by deploy/pages/build-site.sh, whose site is static files only. Read by src/embeds.ts.
   define: { MOLAT_WITHOUT_SERVER: JSON.stringify(process.env.MOLAT_WITHOUT_SERVER === "1") },
   server: {
