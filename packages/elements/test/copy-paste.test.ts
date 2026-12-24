@@ -3,11 +3,15 @@
 import { chartBlock } from "@molat/charts";
 import { embedAttrsFor, embedBlock } from "@molat/embeds";
 import { createEditor, createSchema, defaultSchemaSpec, defineBlock, isTextRun, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { BLOCKS_TYPE } from "../../view/src/copied-blocks.ts";
 import { MolatEditor } from "../src/editor.ts";
+import { loadPasteReader } from "../src/paste-reader.ts";
+
+// As once the caret has been in an editor; paste-reader.test.ts pastes before that.
+beforeAll(async () => void (await loadPasteReader()));
 
 afterEach(() => document.body.replaceChildren());
 
