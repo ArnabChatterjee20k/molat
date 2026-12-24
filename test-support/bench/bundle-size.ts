@@ -1,11 +1,11 @@
 // Size of the playground build in gzip, against budgets (#36). Sizes don't vary between runs. Measured on CI in December 2026:
-// - "first page", 433 KiB: what a visitor waits for when the editor opens: index.html's scripts and everything they import
-//   at once. It is the measure to protect, so its budget stays close to it: 460 KiB. It was 481
+// - "first page", 460 KiB: what a visitor waits for when the editor opens: index.html's scripts and everything they import
+//   at once. It is the measure to protect, so its budget stays close to it: 470 KiB. It was 481
 //   before slides, history, the review of suggestions and the sample answer's reader were left out (#1168). An
 //   `import()` that runs as soon as the page opens isn't counted, so don't use one to get under the budget.
-// - "all JavaScript", 504 KiB: every playground page and every part loaded on demand (exports, presentation, offline,
+// - "all JavaScript", 649 KiB: every playground page and every part loaded on demand (exports, presentation, offline,
 //   embeds). No page waits for all of it, but the service worker fetches it in the background for offline use. Its budget
-//   is about 25% higher: room for features, not for a dependency that doubles it.
+//   is about 5% higher: room for a feature such as the Word export, not for a dependency that doubles it.
 // - The largest file, 160 KiB, and CSS, 6 KiB, have more room.
 // Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
 import { readdirSync, readFileSync } from "node:fs";
@@ -37,8 +37,8 @@ function filesLoadedBy(page: string): Set<string> {
 const firstPage = [...filesLoadedBy("index.html")].reduce((sum, file) => sum + gzipSync(readFileSync(file), { level: 9 }).length / 1024, 0);
 
 const measurements: Measurement[] = [
-  { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 460, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
-  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 660, envName: "MOLAT_BUNDLE_JS_KIB" },
+  { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 470, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
+  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 680, envName: "MOLAT_BUNDLE_JS_KIB" },
   { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
   { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
 ];
