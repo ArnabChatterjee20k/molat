@@ -9,7 +9,7 @@ import { defaultSchemaSpec } from "./default-schema.ts";
 import { findBlock } from "./doc-index.ts";
 import type { EditorChange, EditorController, Rect, RunOptions } from "./editor-state.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
-import type { MolatError, Result, Transaction } from "./operation.ts";
+import type { Operation, MolatError, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { checkSelectionIn, selectionsEqual } from "./selection.ts";
 import { INSERTION_MARK, DELETION_MARK } from "./review.ts";
@@ -17,8 +17,8 @@ import { addEdit, applyTransaction, createState, finishDraft, startDraft } from 
 import type { AppliedTransaction, Draft, EditorState, SuggestionMode, SuggestionRun } from "./state.ts";
 import { createSuggestionMode, directCommands, isSameActor, runAfter } from "./suggest.ts";
 import { repairTables } from "./table-commands.ts";
-import { putDragBack, takeDragOut, type TextSpan } from "./accepted-copies.ts";
 import { keepMovedText, type MovedText } from "./moved-text.ts";
+import { bringBack, type TakenBackDrag } from "./taken-back.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
@@ -57,16 +57,10 @@ export interface Editor extends EditorController {
    */
   keepMovedText(before: Doc, moved: readonly MovedText[]): Result;
   /**
-   * For a suggested drag that two changes at once took away at both places: puts its text, which was at `was` in an earlier
-   * doc, in the place of what is left of it at `span`. A change by `system:suggestion-repair:<suggestion>`, so no one else's
-   * undo takes it back; none, and no listener told, when nothing is missing. `bindEditor` calls it on the clients that can write.
+   * Brings back the text of drags that this user took back and that `ops`, the change `applyRemote` just made, removed because
+   * someone else accepted them (#1317). It is in nobody's undo. `bindEditor` calls it on the clients that can write.
    */
-  putDragBack(suggestion: string, span: TextSpan, was: TextSpan & { readonly doc: Doc }): Result;
-  /**
-   * Takes out what `putDragBack` put in for a suggestion, when someone else put it back too, or made the drag again.
-   * Fails, and leaves it, when it was changed since.
-   */
-  takeDragOut(suggestion: string, isMadeAgain: boolean): Result;
+  bringBack(drags: readonly TakenBackDrag[], ops: readonly Operation[]): Result;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
@@ -269,12 +263,6 @@ export function createEditor(options: EditorOptions = {}): Editor {
     return ok(result.value.transaction);
   }
 
-  function commitRepair(repaired: Result<AppliedTransaction>): Result {
-    if (!repaired.ok) return repaired;
-    if (repaired.value.transaction.ops.length > 0) commit(state, repaired.value);
-    return ok();
-  }
-
   const editor: Editor = {
     get state() {
       return state;
@@ -330,11 +318,11 @@ export function createEditor(options: EditorOptions = {}): Editor {
       if (kept.value.transaction.ops.length > 0) commit(previous, kept.value);
       return ok();
     },
-    putDragBack(suggestion, span, was): Result {
-      return commitRepair(putDragBack(state, suggestion, span, was));
-    },
-    takeDragOut(suggestion, isMadeAgain): Result {
-      return commitRepair(takeDragOut(state, suggestion, isMadeAgain));
+    bringBack(drags, ops): Result {
+      const brought = bringBack(state, drags, ops);
+      if (!brought.ok) return brought;
+      for (const applied of brought.value) commit(state, applied);
+      return ok();
     },
     subscribe(listener) {
       listeners.add(listener);
