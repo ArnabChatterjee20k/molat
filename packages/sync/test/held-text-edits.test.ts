@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { bindYDoc } from "../src/index.ts";
-import { SegmentedText, holdEmbed } from "../src/segments.ts";
-import { entry, joinApart, lastOfLine, putMarker } from "./support/held-text.ts";
+import { bindYDoc, readDoc } from "../src/index.ts";
+import { SegmentedText, holdEmbed, joinEmbed } from "../src/segments.ts";
+import { entry, joinApart, lastOfLine, placeOf, placesIn, putMarker } from "./support/held-text.ts";
 import { Session, paragraph, shown, textOf } from "./support/session.ts";
 
 const five = ["a", "b", "c", "d", "e"].map((id) => paragraph(id, id.repeat(3)));
@@ -260,6 +260,140 @@ it("keeps the markers of a text as the same objects when it is edited, as what t
 /** What someone does next. Which block, and where in it, is taken from the numbers. */
 const step = fc.record({ person: fc.nat(2), kind: fc.nat(15), block: fc.nat(30), other: fc.nat(30), at: fc.nat(30), length: fc.nat(30) });
 
+describe("words typed in a line that is joined and removed at the same moment", () => {
+  const all = (session: Session) => session.people.map((_, person) => lines(session, person));
+  /** Ann types in `c` and joins it to `a`, while Ben removes it. */
+  function removed(people = 2): Session {
+    const session = new Session(people, five, { showsHeldText: true });
+    session.edit(0, typed("c", 3, "new"));
+    joinApart(session.people[0]!.ydoc, "c", "a");
+    session.remove(1, "c");
+    return session;
+  }
+  /** Everyone gets everything, and has what `readDoc` reads. */
+  function settled(session: Session): readonly string[] {
+    session.sync();
+    const [first, ...others] = all(session);
+    for (const other of others) expect(other).toEqual(first);
+    for (const { ydoc } of session.people) {
+      expect(shown(session.read(ydoc).blocks)).toEqual(first);
+      // The id it is held under is never stored: end markers name blocks there were.
+      const names = [...ydoc.getMap<Y.Text>("texts").values()].flatMap((text) => (text.toDelta() as { insert: { end?: true; block?: string } }[]).flatMap(({ insert }) => (insert.end === true && insert.block !== undefined ? [insert.block] : [])));
+      for (const name of names) expect(name).toMatch(/^[a-z]$/);
+    }
+    return first!;
+  }
+
+  it("stay where it was joined, without what was removed", () => {
+    expect(settled(removed())).toEqual(["a:aaanew", "b:bbb", "d:ddd", "e:eee"]);
+  });
+
+  it("stay whether the join or the removal arrives first, and hidden without the option", () => {
+    const session = removed();
+    const [ann, ben] = session.people.map(({ ydoc }) => Y.encodeStateAsUpdate(ydoc)) as [Uint8Array, Uint8Array];
+    for (const updates of [[ann, ben], [ben, ann]]) {
+      const ydoc = new Y.Doc();
+      for (const update of updates) Y.applyUpdate(ydoc, update);
+      expect(shown(readDoc(ydoc, undefined, { showsHeldText: true }).blocks)).toEqual(["a:aaanew", "b:bbb", "d:ddd", "e:eee"]);
+      expect(shown(readDoc(ydoc).blocks)).toEqual(["a:aaa", "b:bbb", "d:ddd", "e:eee"]);
+    }
+  });
+
+  it.each([
+    ["before", ["undo"], ["a:aaanew", "b:bbb", "c:ccc", "d:ddd", "e:eee"]],
+    ["after", ["undo"], ["a:aaanew", "b:bbb", "c:ccc", "d:ddd", "e:eee"]],
+    ["before", ["undo", "redo"], ["a:aaanew", "b:bbb", "d:ddd", "e:eee"]],
+    ["after", ["undo", "redo"], ["a:aaanew", "b:bbb", "d:ddd", "e:eee"]],
+  ] as const)("stay once when the removal is undone %s they arrive (%s)", (when, steps, expected) => {
+    const session = removed();
+    if (when === "after") session.sync();
+    for (const step of steps) session.people[1]!.editor.run(step);
+    expect(settled(session)).toEqual(expected);
+  });
+
+  it("show once when two people joined it to different lines", () => {
+    const session = removed(3);
+    joinApart(session.people[2]!.ydoc, "c", "d");
+    expect(settled(session)).toEqual(["a:aaanew", "b:bbb", "d:ddd", "e:eee"]);
+    // They go with the line that shows them, not to the other.
+    session.remove(2, "a");
+    expect(settled(session)).toEqual(["b:bbb", "d:ddd", "e:eee"]);
+  });
+
+  it("go to the other line when the first of the two is joined to one after it", () => {
+    const session = removed(3);
+    joinApart(session.people[2]!.ydoc, "c", "b");
+    expect(settled(session)).toEqual(["a:aaanew", "b:bbb", "d:ddd", "e:eee"]);
+    session.edit(0, { type: "merge_block", blockId: "a", intoBlockId: "e" });
+    expect(settled(session)).toEqual(["b:bbbnew", "d:ddd", "e:eeeaaa"]);
+  });
+
+  it("go to the line before when a third person joined the removed one to that, once this arrives", () => {
+    const session = removed(3);
+    session.edit(2, { type: "merge_block", blockId: "c", intoBlockId: "b" });
+    const [ann, ben] = session.people.map(({ ydoc }) => Y.encodeStateAsUpdate(ydoc)) as [Uint8Array, Uint8Array];
+    Y.applyUpdate(session.people[1]!.ydoc, ann, "peer");
+    Y.applyUpdate(session.people[0]!.ydoc, ben, "peer");
+    expect(lines(session)[0]).toBe("a:aaanew");
+    expect(settled(session)).toEqual(["a:aaa", "b:bbbnew", "d:ddd", "e:eee"]);
+  });
+
+  it.each<[string, Operation | "remove", readonly string[]]>([
+    ["typed in", typed("a", 4, "!"), ["a:aaan!ew", "b:bbb"]],
+    ["cut across", { type: "remove_inline", blockId: "a", offset: 2, length: 2 }, ["a:aaew", "b:bbb"]],
+    ["split in them", { type: "split_block", blockId: "a", offset: 4, newBlockId: "n" }, ["a:aaan", "n:ew", "b:bbb"]],
+    ["split before them, with the id of the removed line", { type: "split_block", blockId: "a", offset: 3, newBlockId: "c" }, ["a:aaa", "c:new", "b:bbb"]],
+    ["given the next line", { type: "merge_block", blockId: "b", intoBlockId: "a" }, ["a:aaanewbbb"]],
+    ["given a line further on", { type: "merge_block", blockId: "d", intoBlockId: "a" }, ["a:aaanewddd", "b:bbb"]],
+    ["left alone, and those around the removed one are joined", { type: "merge_block", blockId: "d", intoBlockId: "b" }, ["a:aaanew", "b:bbbddd"]],
+    ["joined to another line", { type: "merge_block", blockId: "a", intoBlockId: "b" }, ["b:bbbaaanew"]],
+    ["removed", "remove", ["b:bbb"]],
+  ])("are edited like the rest when the line is %s", (_, op, expected) => {
+    for (const person of [0, 1]) {
+      const session = removed();
+      session.sync();
+      const heard = heardBy(session, person);
+      if (op === "remove") session.remove(person, "a");
+      else session.edit(person, op);
+      expect(settled(session)).toEqual([...expected, ...(op !== "remove" && op.type === "merge_block" && op.blockId === "d" ? [] : ["d:ddd"]), "e:eee"]);
+      expect(heard).toEqual([]);
+    }
+  });
+
+  it.each<[string, (ydoc: Y.Doc) => { text: string; token: string } | undefined]>([
+    ["is nowhere", () => ({ text: "none", token: "none" })],
+    ["is another line's", (ydoc) => placeOf(ydoc, "b")],
+    ["is that of the line it is in", (ydoc) => placeOf(ydoc, "a")],
+    ["has a boundary of another shared text", (ydoc) => ({ text: "none", token: placeOf(ydoc, "b")!.token })],
+  ])("aren't looked for at a place that %s", (_, placeAt) => {
+    const session = new Session(2, five, { showsHeldText: true });
+    const { ydoc } = session.people[0]!;
+    putMarker(ydoc, "gone", "t", "a", 1, placeAt(ydoc));
+    putMarker(ydoc, "gone", "t", "d", 1, placeAt(ydoc));
+    expect(settled(session)).toEqual(five.map((block) => `${block.id}:${textOf(block)}`));
+  });
+
+  it("show at a marker that says where they are but names another line, once theirs is removed", () => {
+    const session = new Session(2, five, { showsHeldText: true });
+    putMarker(session.people[0]!.ydoc, "e", "t", "a", Infinity, placeOf(session.people[0]!.ydoc, "c"));
+    session.sync();
+    session.edit(0, typed("c", 3, "new"));
+    session.remove(1, "c");
+    expect(settled(session)).toEqual(["a:aaanew", "b:bbb", "d:ddd", "e:eee"]);
+  });
+
+  it("stay hidden when what is left of removed lines holds each other in a ring", () => {
+    const session = new Session(2, five, { showsHeldText: true });
+    const [ann] = session.people;
+    session.edit(0, typed("b", 3, "x"));
+    session.edit(0, typed("c", 3, "y"));
+    putMarker(ann!.ydoc, "b", "t", "c");
+    putMarker(ann!.ydoc, "c", "t", "b");
+    for (const id of ["b", "c"]) session.remove(1, id);
+    expect(settled(session)).toEqual(["a:aaa", "d:ddd", "e:eee"]);
+  });
+});
+
 describe("random histories of lines that hold others", () => {
   const kinds = ["hold", "type", "split", "cut", "bold", "join", "remove", "undo", "redo", "deliver"] as const;
   type Kind = (typeof kinds)[number] | "stray" | "shuffled";
@@ -284,7 +418,7 @@ describe("random histories of lines that hold others", () => {
       if (kind === "hold") {
         const last = lastOfLine(ydoc, other.id);
         if (block !== other && last !== block.id) joinApart(ydoc, block.id, last, `${n} ${block.id}>${last}`);
-      } else if (kind === "stray") putMarker(ydoc, block.id, (entry(ydoc, block.id).get("joinedAt") as string | undefined) ?? "none", other.id, each.at);
+      } else if (kind === "stray") putMarker(ydoc, block.id, (entry(ydoc, block.id).get("joinedAt") as string | undefined) ?? "none", other.id, each.at, placesIn(ydoc)[each.length * 3]);
       else if (kind === "type") {
         const letter = String.fromCharCode(0x4e00 + n);
         expect(session.edit(person, typed(block.id, at, letter))).toBe(true);
@@ -317,7 +451,7 @@ describe("random histories of lines that hold others", () => {
     }
     return { session, added, heard };
   }
-  // Five tests share the runs: a history takes about 7 ms.
+  // Six tests share the runs: a history takes about 7 ms.
   const runs = Math.ceil(propertyRuns() / 4);
   const steps = fc.array(step, { maxLength: 14 });
   const capacity = fc.constantFrom(2, 128);
@@ -361,6 +495,40 @@ describe("random histories of lines that hold others", () => {
     );
   });
 
+  it("lose only letters of lines that someone else removes, whatever was joined to them at the same time", () => {
+    fc.assert(
+      fc.property(documents, capacity, steps, (blocks, textCapacity, history) => {
+        const session = new Session(2, blocks, { showsHeldText: true, textCapacity });
+        const added = new Set<string>();
+        const removed = new Set<string>();
+        for (const [n, { person, kind, block, other, at }] of history.entries()) {
+          const all = withText(session.blocks(person % 2));
+          const [one, two] = [all[block % all.length]!, all[other % all.length]!];
+          if (person % 2 === 1) {
+            if (all.length > 1 && removed.size < 4) {
+              removed.add(one.id);
+              session.remove(1, one.id);
+            }
+          } else if (kind % 2 === 0) {
+            const letter = String.fromCharCode(0x4e00 + n);
+            session.edit(0, typed(one.id, at % (textOf(one).length + 1), letter));
+            added.add(letter);
+          } else {
+            const { ydoc } = session.people[0]!;
+            const last = lastOfLine(ydoc, two.id);
+            if (one !== two && last !== one.id) joinApart(ydoc, one.id, last, `${n} ${one.id}>${last}`);
+          }
+        }
+        const lineOf = new Map(withText(session.blocks(0)).flatMap((block) => [...textOf(block)].filter((letter) => added.has(letter)).map((letter) => [letter, block.id])));
+        session.sync();
+        const left = lettersOf(session.blocks(0)).filter((letter) => added.has(letter));
+        expect(new Set(left).size).toBe(left.length);
+        for (const letter of added) if (!left.includes(letter)) expect(removed).toContain(lineOf.get(letter));
+      }),
+      { numRuns: runs },
+    );
+  });
+
   it("never correct what someone alone did", () => {
     fc.assert(
       fc.property(documents, capacity, steps, (blocks, textCapacity, history) => {
@@ -380,34 +548,44 @@ describe("takes time in proportion to the text for", () => {
     return Y.encodeStateAsUpdate(ydoc);
   })();
   /** A document where every line that `into` names a holder for is held in the text of that one. */
-  function stored(into: (index: number) => number | undefined): Uint8Array {
+  function stored(into: (index: number) => number | undefined, held: "stored" | "gone" | "same" = "stored"): Uint8Array {
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, update);
     const owners = new Map([...ydoc.getMap<Y.Map<unknown>>("blocks")].map(([id, each]) => [each.get("boundary"), id]));
     const heldIn = new Map<string, number[]>();
     for (let i = 0; i < count; i++) if (into(i) !== undefined) heldIn.set(`p${into(i)}`, [...(heldIn.get(`p${into(i)}`) ?? []), i]);
+    const places = chain.map(({ id }) => placeOf(ydoc, id)!);
     ydoc.transact(() => {
       for (const text of ydoc.getMap<Y.Text>("texts").values()) {
         const delta: { retain?: number; insert?: object }[] = [];
         for (const { insert } of text.toDelta() as { insert: string | { boundary?: string } }[]) {
           delta.push({ retain: typeof insert === "string" ? insert.length : 1 });
-          if (typeof insert !== "string" && insert.boundary !== undefined) for (const i of heldIn.get(owners.get(insert.boundary)!) ?? []) delta.push({ insert: holdEmbed({ block: `p${i}`, token: `t${i}` }) });
+          if (typeof insert !== "string" && insert.boundary !== undefined) for (const i of heldIn.get(owners.get(insert.boundary)!) ?? []) delta.push({ insert: holdEmbed({ block: `p${i}`, token: `t${i}`, place: places[held === "same" ? 1 : i]! }) });
+          if (held === "same" && typeof insert !== "string" && insert.boundary === places[1]!.token) for (let i = 2; i < count; i++) delta.push({ insert: joinEmbed(`p${i}`) });
         }
         text.applyDelta(delta);
       }
-      for (const ids of heldIn.values()) for (const i of ids) entry(ydoc, `p${i}`).set("joinedAt", `t${i}`);
+      for (const ids of heldIn.values()) {
+        for (const i of ids) {
+          if (held === "stored") entry(ydoc, `p${i}`).set("joinedAt", `t${i}`);
+          else ydoc.getMap("blocks").delete(`p${i}`);
+        }
+      }
     });
     return Y.encodeStateAsUpdate(ydoc);
   }
 
-  it.each<[string, (index: number) => number | undefined]>([
+  it.each<[string, (index: number) => number | undefined, ("stored" | "gone" | "same")?]>([
     ["a chain where each line holds the next", (i) => (i === 0 ? undefined : i - 1)],
     ["one line that holds all others", (i) => (i === 0 ? undefined : 0)],
     ["a ring", (i) => (i + count - 1) % count],
     ["pairs", (i) => (i % 2 === 1 ? i - 1 : undefined)],
-  ])("opening, typing in and splitting %s", (_, into) => {
+    ["one line with what is left of all others", (i) => (i === 0 ? undefined : 0), "gone"],
+    ["a chain of what is left of lines", (i) => (i === 0 ? undefined : i - 1), "gone"],
+    ["one line whose markers all name one removed line, joined to many others", (i) => (i === 0 ? undefined : 0), "same"],
+  ])("opening, typing in and splitting %s", (_, into, held = "stored") => {
     const ydoc = new Y.Doc();
-    Y.applyUpdate(ydoc, stored(into));
+    Y.applyUpdate(ydoc, stored(into, held));
     let splits = 0;
     const openAndEdit = (): void => {
       const binding = bindYDoc(ydoc, { showsHeldText: true, onRemoteTransaction: () => {} });

@@ -709,9 +709,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     remnants = remnantOwners = new Map();
     if (markers.size === 0) return nothingHeld;
     const left = new Map<BlockId, TextPlace>();
+    const seen = new Set<BlockId>();
     for (const [token, key] of markers) {
       for (const { place } of sharedTexts.get(key)?.segments.segmentOf(token)?.holds ?? []) {
-        if (place === undefined) continue;
+        if (place === undefined || seen.has(remnantId(place))) continue;
+        seen.add(remnantId(place));
         involvedTokens.add(place.token);
         const segment = sharedTexts.get(place.text)?.segments.segmentOf(place.token);
         if (segment !== undefined && claimantOf(segment, storedText) === undefined && !isLive(segment)) left.set(remnantId(place), place);
