@@ -314,3 +314,15 @@ test("a slide with only a square picture shows it in the middle", async ({ page 
   await expect(page.locator(".molat-slide-media")).toBeVisible();
   await expect(page.getByAltText("A square")).toHaveCSS("object-position", "50% 50%");
 });
+
+test("a table with many short columns is whole on its slide", async ({ page }) => {
+  await page.evaluate(() => {
+    const row = (id: string, texts: readonly string[]) => ({ id, type: "table_row", children: texts.map((text, index) => ({ id: `${id}-${index}`, type: "table_cell", children: [{ id: `${id}-${index}-p`, type: "paragraph", content: [{ text }] }] })) });
+    const table = { id: "short-columns", type: "table", children: [row("names", ["Q1", "Q2", "Q3", "Q4", "Year", "LAST"]), row("counts", ["1", "2", "3", "4", "10", "5"])] };
+    window.molatPresent.editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: table }], actor: { kind: "agent", id: "e2e" } });
+  });
+  await present(page);
+  const box = page.locator('.molat-slide-body [data-block-id="short-columns"]');
+  await expect(box).toBeVisible();
+  expect(await box.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+});
