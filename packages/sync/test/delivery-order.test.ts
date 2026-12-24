@@ -1005,6 +1005,11 @@ describe("several peers' updates delivered in any order (property)", () => {
       [edit(1, "nest", 2), deliver(2, 0), edit(2, "retype", 1, 2), deliver(0, 0), deliver(0, 0), edit(0, "insert", 0, 2), edit(1, "undo"), edit(0, "nest"), deliver(0, 0), edit(0, "move", 3)],
       ["L0 bullet_list: c list_item 'c', a list_item 'a' [n7l bullet_list: n7 list_item 'n7']", "L1 task_list: b task_item 'b', n5 task_item 'n5'", "L2 ordered_list: e list_item 'e'"],
     ],
+    [
+      "a list whose new type arrived while it was empty has a type again when an item is brought back to it",
+      [edit(1, "remove", 2), edit(2, "remove", 1), deliver(1, 0), edit(2, "retype", 0, 0), edit(2, "retype", 0, 1), deliver(1, 1), deliver(1, 0), edit(1, "undo")],
+      ["L0 ordered_list: a list_item 'a'", "L1 task_list: c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
+    ],
   ])("%s", (_name, steps, lists) => {
     expect(listsOf(play(steps).doc.blocks)).toEqual(lists);
   });
