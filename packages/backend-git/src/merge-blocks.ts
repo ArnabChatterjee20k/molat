@@ -153,7 +153,7 @@ function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge
 }
 
 /** The schema's list blocks: their items are independent of each other, so both sides may add and delete some. */
-function listTypesOf(schema: SchemaSpec): Set<string> {
+export function listTypesOf(schema: SchemaSpec): Set<string> {
   return new Set(Object.entries(schema.blocks).flatMap(([type, spec]) => (spec.list === true ? [type] : [])));
 }
 
