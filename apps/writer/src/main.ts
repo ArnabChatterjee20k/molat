@@ -28,6 +28,8 @@ import { collectAnswer, createProviderModel, providerChoices, tones, type Provid
 
 declare global {
   interface Window {
+    /** The ids of the buttons pressed before this script ran, in order. index.html keeps them. */
+    earlyPresses: Set<string>;
     /** The editor and what happened to it, for e2e tests and poking in the console. */
     molatWriter: {
       controller: Editor;
@@ -783,3 +785,8 @@ window.molatWriter = {
   useModel: (model) => void (testModel = model),
   skills,
 };
+
+// The page can be used from here on. What was pressed before it could is pressed now, in that order (see index.html).
+document.documentElement.toggleAttribute("data-ready", true);
+for (const id of window.earlyPresses) byId(id).click();
+window.earlyPresses.clear();

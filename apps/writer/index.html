@@ -97,7 +97,40 @@
       #skill-preview .row { display: flex; gap: 8px; }
       .skills-popover .row { display: flex; flex-wrap: wrap; gap: 8px; }
       #remove-partial { margin-top: 4px; align-self: flex-start; }
+      /* Until main.ts has run: nothing that needs the text shows, and why there is none shows once it takes a moment. */
+      html:not([data-ready]) :is(.command-bar, #start-over, #model-badge, aside section) { display: none; }
+      html[data-ready] #loading { display: none; }
+      #loading { margin: 24px 0; color: var(--page-muted); animation: show-loading 200ms 400ms ease-out both; }
+      @keyframes show-loading { from { opacity: 0; } }
     </style>
+    <script>
+      // On a slow connection this page is there long before its script. A button pressed meanwhile is kept, and main.ts
+      // presses it once it can do its work. Kept too: the key form's, whose own submit would load the page anew.
+      window.earlyPresses = new Set();
+      (() => {
+        const page = document.documentElement;
+        const tell = (text) => (document.getElementById("loading").textContent = text);
+        let hasFailed = false;
+        const keep = (event, id) => {
+          event.preventDefault();
+          if (hasFailed) return;
+          window.earlyPresses.add(id);
+          tell("Loading the editor… What you pressed starts as soon as it is here.");
+        };
+        document.addEventListener("click", (event) => {
+          const button = event.target.closest("#try-it, #draft, #add-key, #key-use, #key-remove");
+          if (button && !page.hasAttribute("data-ready")) keep(event, button.id);
+        });
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.id === "brief" && !page.hasAttribute("data-ready")) keep(event, "draft");
+        });
+        window.addEventListener("error", (event) => {
+          if (!(event.target instanceof HTMLScriptElement) || page.hasAttribute("data-ready")) return;
+          hasFailed = true;
+          tell("The editor couldn't be loaded. Check your connection, then reload the page.");
+        }, true);
+      })();
+    </script>
   </head>
   <body>
     <header>
@@ -111,7 +144,7 @@
           <label>Model (optional) <input id="model-name" type="text" autocomplete="off" spellcheck="false" /></label>
           <label>API key <input id="key" type="password" autocomplete="off" spellcheck="false" data-1p-ignore /></label>
           <div class="row">
-            <button type="submit" class="molat-button">Use key</button>
+            <button type="submit" class="molat-button" id="key-use">Use key</button>
             <button type="button" class="molat-button" id="key-remove">Remove</button>
           </div>
           <span id="key-state">No key: the demo model answers.</span>
@@ -161,6 +194,7 @@
         <molat-toolbar id="toolbar" aria-label="Formatting"></molat-toolbar>
         <molat-find-bar id="find-bar"></molat-find-bar>
         <div class="document">
+          <p id="loading" role="status">Loading the editor…</p>
           <molat-editor id="editor" aria-label="Document"></molat-editor>
           <molat-table-menu id="table-menu"></molat-table-menu>
           <molat-block-menu id="block-menu"></molat-block-menu>
