@@ -24,6 +24,7 @@ import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
+import { createUnfinishedSuggestions } from "./unfinished-suggestions.ts";
 import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
@@ -61,7 +62,8 @@ const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
 });
 
 const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
-const editor = createEditor({ doc: kept.doc, actor: you });
+const unfinished = createUnfinishedSuggestions(createEditor({ doc: kept.doc, actor: you }), (message) => say(message));
+const { editor } = unfinished;
 kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
@@ -349,8 +351,11 @@ interface BlocksToWrite {
   readonly at: StreamPlace;
 }
 
-/** What a stopped run leaves behind: the suggestions it had finished. */
-const finishedBefore = (count: number): string => (count === 0 ? "" : count === 1 ? " The suggestion made before that is still here." : ` The ${count} suggestions made before that are still here.`);
+/** Ends a run that stopped partway, and says which of the suggestions it had finished still wait. */
+function endEarly(message: string, made: readonly string[]): void {
+  const waiting = made.filter((id) => isAnyWaiting(new Set([id])));
+  end(`${message}${waiting.length === 0 ? "" : waiting.length === 1 ? " The suggestion made before that is still here." : ` The ${waiting.length} suggestions made before that are still here.`}`, waiting);
+}
 /** The label of a run, with how far it is when it has several paragraphs to go through. */
 const progressLabel = (label: string, index: number, count: number): string => (count === 1 ? label : `${label} (${index + 1} of ${count})`);
 
@@ -384,6 +389,9 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
       if (place) bringIntoView(place);
     }
     streamStatus.session = writing;
+    /** The one suggestion its blocks make, once there is a block. */
+    const suggestionIds = (): readonly string[] => writing.blockIds.flatMap((id) => findBlock(editor.doc, id)?.suggestion?.suggestion ?? []).slice(0, 1);
+    const isWritten = unfinished.startWriting(suggestionIds);
     // Cancel from the status element ends the model's stream too.
     const stopWatching = writing.subscribe(() => {
       if (writing.state === "cancelled") abort.abort();
@@ -403,15 +411,14 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
       message = writing.state === "cancelled" ? cancelledMessage(writing) : messageForFailure(error, abort.signal.aborted);
     } finally {
       stopWatching();
+      isWritten();
     }
     if (message !== "") break;
-    const suggestion = writing.blockIds.map((id) => findBlock(editor.doc, id)?.suggestion?.suggestion).find((id) => id !== undefined);
-    if (suggestion !== undefined) made.push(suggestion);
+    made.push(...suggestionIds());
   }
-  if (message !== "") message += finishedBefore(made.length);
-  else if (!session) message = "The text changed before the agent got to it. Run the command again.";
-  else message = `${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`;
-  end(message, made);
+  if (message !== "") endEarly(message, made);
+  else if (!session) end("The text changed before the agent got to it. Run the command again.");
+  else end(`${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`, made);
   removePartialButton.hidden = partialSession === null;
 }
 
@@ -511,6 +518,7 @@ async function replaceWords(targets: readonly CommandTarget[], taskFor: (text: s
     }
     const replacement = (writing = started.value);
     const isWritten = kept.startWriting(replacement.suggestion);
+    const isFinished = unfinished.startWriting(() => [replacement.suggestion]);
     if (index > 0) {
       say(`${progressLabel(label, index, targets.length)}${skillNote(on)}`);
       showAgentCaret({ blockId: target.blockId, offset: target.to });
@@ -546,12 +554,13 @@ async function replaceWords(targets: readonly CommandTarget[], taskFor: (text: s
       failure = messageForFailure(error, abort.signal.aborted);
     } finally {
       isWritten();
+      isFinished();
       writing = null;
     }
     if (abort.signal.aborted && failure === "") failure = "Cancelled.";
     if (failure !== "") break;
   }
-  if (failure !== "") return end(`${failure}${finishedBefore(made.length)}`, made);
+  if (failure !== "") return endEarly(failure, made);
   if (made.length === 0) return end(same > 0 && problem === "" ? unchanged : problem);
   if (targets.length === 1) {
     // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
