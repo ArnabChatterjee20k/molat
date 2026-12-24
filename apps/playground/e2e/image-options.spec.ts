@@ -45,6 +45,18 @@ test.beforeEach(async ({ page, inputMode }) => {
   await page.waitForFunction(() => !!window.molatDemo);
 });
 
+test("Alt+F10 right after a click on the picture opens its options, also when the page is slow to draw", async ({ page }) => {
+  await picture(page).scrollIntoViewIfNeeded();
+  await page.evaluate(() => {
+    const draw = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => draw(() => setTimeout(() => callback(performance.now()), 500));
+  });
+  const { x, y, width, height } = (await picture(page).boundingBox())!;
+  await page.mouse.click(x + width / 2, y + height / 2);
+  await page.keyboard.press("Alt+F10");
+  await expect(page.getByRole("menuitem", { name: "Resize" })).toBeVisible();
+});
+
 test("dragging a handle resizes the picture in its own shape, live, in one undo step", async ({ page }) => {
   await picture(page).click();
   await expect(slider(page)).toBeVisible();

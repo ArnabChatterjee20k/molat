@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import * as Y from "yjs";
 import { countSteps, countStepsAsync, LINEAR_LIMIT, loadCounted, measureGrowth, measureGrowthAsync } from "./step-count.ts";
 
 await loadCounted(async () => undefined);
@@ -95,4 +96,15 @@ test("counting puts the built-in searches back, also when the work throws", asyn
     // An assignment that made it enumerable would show up in every `for...in` over an array.
     expect(Object.getOwnPropertyDescriptor(Array.prototype, name)?.enumerable).toBe(false);
   }
+});
+
+test("an installed package's steps count only when it is named", async () => {
+  const doc = new Y.Doc();
+  const list = doc.getArray<number>("list");
+  for (let i = 0; i < 1_000; i++) list.insert(0, [i]); // 1,000 items, which reading walks
+  const read = () => list.toArray();
+  expect(countSteps(() => (readOnce("a"), read()))).toBeLessThan(100);
+  await loadCounted(async () => undefined, ["yjs"]);
+  expect(countSteps(read)).toBeGreaterThan(1_000);
+  await loadCounted(async () => undefined);
 });

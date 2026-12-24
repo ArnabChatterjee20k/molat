@@ -148,7 +148,7 @@ describe("where a picture stands and its caption in Word", () => {
   });
 
   it("leaves the caption of a picture that can't be written as text, not as the caption of the one before it", async () => {
-    expect(outline(await through(figure({}), figure({ src: "javascript:alert(1)", caption: "C" }), p(text("after"))))).toEqual(["image: ", "C", "after"]);
+    expect(outline(await through(figure({}), figure({ src: "javascript:alert(1)", caption: "C" }), p(text("after"))))).toEqual(["image: ", "Image", "C", "after"]);
   });
 
   const picture = (frame = '<wp:inline>§</wp:inline>') => `<w:r><w:drawing>${frame.replace("§", '<wp:extent cx="95250" cy="95250"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>')}</w:drawing></w:r>`;

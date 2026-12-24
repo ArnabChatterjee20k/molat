@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, checkSelection, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { isPartlyInSight, keepInSight } from "./caret-in-sight.ts";
 import { CodeColors } from "./code-colors.ts";
@@ -43,7 +43,8 @@ import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { BLOCKS_TYPE, readBlocks, writeBlocks } from "./copied-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock, reportThrown } from "./custom-blocks.ts";
-import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import { offsetInBlock, sameSelection, isCaret, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import { WaitingPastes, type PastedContent } from "./waiting-pastes.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
 import { installStyles } from "./style.ts";
@@ -61,8 +62,10 @@ export interface RefusedEdit {
 /**
  * What a paste lost. "formatting": it is too large or can't be read, so only its plain text went in.
  * "too large": none of it went in. "refused": it can't go in where the caret or selection is.
+ * "formatting not loaded": what reads it couldn't be loaded (see `loadPasteReader`), so only its plain text went in.
+ * "not loaded": the same, and it had no plain text, so none of it went in.
  */
-export type PasteLoss = "formatting" | "too large" | "refused";
+export type PasteLoss = "formatting" | "too large" | "refused" | "formatting not loaded" | "not loaded";
 
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
@@ -103,6 +106,12 @@ export interface ViewOptions {
    * `onPasteLoss` is told. @molat/elements sets it to read tables with @molat/format.
    */
   readonly readPastedText?: (text: string) => readonly Block[] | null;
+  /**
+   * For readers whose code loads later: called before pasted HTML is read ("html"), and before plain text with a tab is
+   * ("text"). Return null when the reader is there, and the paste goes in at once. Return a promise to have the paste
+   * wait: it goes in at the place it was made. If the promise rejects, the plain text does, and `onPasteLoss` is told.
+   */
+  readonly loadPasteReader?: (kind: "html" | "text") => Promise<unknown> | null;
   /**
    * Called when a paste doesn't go in as it was copied, with what happened to it (see `PasteLoss`).
    * Tell the person. @molat/elements shows a notice.
@@ -324,6 +333,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #finishLeaving: (() => void) | null = null;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
+  readonly #loadPasteReader: ViewOptions["loadPasteReader"];
+  readonly #waitingPastes = new WaitingPastes();
   readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
   readonly #onPasteLoss: ((loss: PasteLoss) => void) | undefined;
   /** Custom block types rendered as their own elements. */
@@ -381,6 +392,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
     this.#readPastedText = options.readPastedText;
+    this.#loadPasteReader = options.loadPasteReader;
     this.#onEditRefused = options.onEditRefused;
     this.#onPasteLoss = options.onPasteLoss;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
@@ -484,6 +496,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   destroy(): void {
     if (mountedViews.get(this.root) === this) mountedViews.delete(this.root);
     clearTimeout(this.#commitTimer);
+    this.#waitingPastes.clear();
     this.showFoundText([]);
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
@@ -518,6 +531,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // selectionchange can still be on its way.
     if (this.hasFocus()) this.readDOMSelection();
     this.#isReadOnly = isReadOnly;
+    if (isReadOnly) this.#waitingPastes.clear();
     this.#applyReadOnly();
     setTaskBoxesDisabled(this.root, isReadOnly);
     setToggleButtonsReadOnly(this.root, isReadOnly);
@@ -641,6 +655,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       const selection = this.#dragged && mapSelection(this.#dragged.selection, { op });
       this.#dragged = this.#dragged && selection && { ...this.#dragged, selection };
     }
+    this.#waitingPastes.follow(change, this.#isOwn(change));
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
     if (this.isComposing || this.#compositionBlock) {
       this.#transactionsDuringComposition.push(change.transaction);
@@ -1040,6 +1055,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   /** With `hasFallback`, the input does something else when the command is refused, so nobody is told. */
   run(command: string, args?: Readonly<Record<string, unknown>>, hasFallback = false): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
+    if (command === "undo" && this.#waitingPastes.takeBack()) return true;
     const result = this.controller.run(command, args);
     if (!result.ok && !hasFallback) this.tellRefused({ command, error: result.error });
     return result.ok;
@@ -1154,9 +1170,14 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
    * pasted HTML as blocks (when it can be read and fits), else the plain text, each line a block, in one step.
    */
   #paste(data: DataTransfer | null): void {
-    const html = data?.getData("text/html") ?? "";
-    const text = data?.getData("text/plain") ?? "";
-    const copied = this.#isCaretInCode() ? null : readBlocks(data?.getData(BLOCKS_TYPE) ?? "", this.root.ownerDocument.baseURI, this.#schema);
+    const read = (type: string) => data?.getData(type) ?? "";
+    this.#pasteContent({ html: read("text/html"), text: read("text/plain"), copied: read(BLOCKS_TYPE) });
+  }
+
+  /** `state` says what came of loading the reader, for a paste that waited for it. */
+  #pasteContent(content: PastedContent, state?: "loaded" | "failed"): void {
+    const { html, text } = content;
+    const copied = this.#isCaretInCode() ? null : readBlocks(content.copied, this.root.ownerDocument.baseURI, this.#schema);
     // Text alone can still be a line one of the custom blocks knows, such as an address.
     const isText = !copied || (copied.length === 1 && copied[0]!.content !== undefined);
     if (isText && this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
@@ -1171,12 +1192,16 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       if (result === "pasted") return;
       isTooLarge = result === "too large";
     }
-    if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
+    const isRead = !this.#isCaretInCode() && ((html !== "" && !!this.#readPastedHtml) || (text.includes("\t") && !!this.#readPastedText));
+    const loading = isRead && !state ? this.#loadPasteReader?.(html && this.#readPastedHtml ? "html" : "text") : null;
+    if (loading) return void this.#pasteAfter(loading, content);
+    const canRead = state !== "failed";
+    if (html && canRead && this.#readPastedHtml && !this.#isCaretInCode()) {
       const result = this.#pasteHtml(html, text !== "");
       if (result === "pasted") return;
       isTooLarge ||= result === "too large";
     }
-    if (this.#readPastedText && !this.#isCaretInCode()) {
+    if (canRead && this.#readPastedText && !this.#isCaretInCode()) {
       const result = this.#pasteTextBlocks(text);
       if (result === "too large") isTooLarge = true;
       if (result === "pasted") return isTooLarge ? this.#onPasteLoss?.("formatting") : undefined;
@@ -1192,6 +1217,44 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       }
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+    else if (!canRead && isRead) this.#onPasteLoss?.(text ? "formatting not loaded" : "not loaded");
+  }
+
+  /** Keeps a paste until what reads it is loaded, or can't be. */
+  async #pasteAfter(loading: Promise<unknown>, content: PastedContent): Promise<void> {
+    const { doc, schema, selection } = this.controller;
+    const paste = this.#waitingPastes.add(content, doc, schema, selection);
+    paste.state = await loading.then(
+      () => "loaded" as const,
+      () => "failed" as const,
+    );
+    this.#pasteLoaded();
+  }
+
+  /** Puts in the pastes that waited and can go in now. A composition ends first: until then the text is the input method's. */
+  #pasteLoaded(): void {
+    if (this.isComposing || this.#compositionBlock) return;
+    const { controller } = this;
+    // selectionchange can still be on its way.
+    if (this.hasFocus()) this.readDOMSelection();
+    for (let next = this.#waitingPastes.take(controller.doc, controller.schema, controller.selection); next; next = this.#waitingPastes.take(controller.doc, controller.schema, controller.selection)) {
+      const { paste, place } = next;
+      if (!place) {
+        this.#onPasteLoss?.("refused");
+        continue;
+      }
+      // Whoever typed or went elsewhere meanwhile stays there. Else the caret goes to the end of what is pasted, as always.
+      let stay = sameSelection(controller.selection, place) ? null : controller.selection;
+      const unsubscribe = controller.subscribe((change) => {
+        for (const op of change.transaction.ops) stay &&= mapSelection(stay, { op });
+      });
+      this.setSelection(place);
+      this.#pasteContent(paste.content, paste.state === "failed" ? "failed" : "loaded");
+      unsubscribe();
+      this.#waitingPastes.goAfter(place, controller.selection);
+      if (stay && checkSelection(controller.doc, stay).ok) this.setSelection(stay);
+      else if (this.hasFocus()) this.showCaret();
+    }
   }
 
   /** Inserts the blocks pasted plain text reads as, if it stands for more than lines. Unless "pasted", the document is untouched. */
@@ -2131,6 +2194,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.render();
     if (text && this.controller.selection.kind === "text") this.run("insertText", { text });
     this.syncDOMSelection();
+    this.#pasteLoaded();
   }
 
   commitComposed(blockId: BlockId, change: TextChange | null): void {
@@ -2147,6 +2211,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (change && target) this.replaceInBlock(target.blockId, { from: target.from, to: target.to, text: change.text });
     this.render(new Set(target ? [blockId, target.blockId] : [blockId]));
     this.syncDOMSelection();
+    this.#pasteLoaded();
   }
 
   mapDuringComposition(range: CompositionRange): CompositionRange | null {
@@ -2185,10 +2250,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const rect = this.rectOf(this.controller.selection);
     return rect ? new DOMRect(rect.x, rect.y, rect.width, rect.height) : null;
   }
-}
-
-function isCaret(selection: Selection): selection is Selection & { kind: "text" } {
-  return selection.kind === "text" && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset === selection.head.offset;
 }
 
 function sameRange(a: Selection & { kind: "text" }, b: Selection & { kind: "text" }): boolean {

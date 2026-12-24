@@ -120,4 +120,25 @@ describe("redo of a cancelled answer, after someone's words in it arrived", () =
       { numRuns: propertyRuns() },
     );
   }, 60_000);
+
+  it("puts everything back in the order the answer had, whichever lines they typed in", () => {
+    for (const markdown of ["One\n\nTwo\n\nThree\n\nFour", "One\n\n> Two\n>\n> Three\n\nFour", "- One\n- Two\n\nThree\n\n- Four", "One\n\n| Two | Three |\n| --- | --- |\n| Four | Five |"]) {
+      const count = markdown.match(/[A-Z]\w+/g)!.length;
+      for (let lines = 1; lines < 1 << count; lines++) {
+        const { ann, ben, session, type, settled } = drafted(markdown);
+        let expected = JSON.stringify(shape(ann.doc.blocks));
+        for (const [i, { id, content }] of [...textBlocks(ben.doc)].slice(1, -2).entries()) {
+          if (!((lines >> i) & 1)) continue;
+          const text = contentText(content!);
+          type(ben, ` mine ${i}`, id, text.length);
+          expected = expected.replace(`"${text}"`, `"${text} mine ${i}"`);
+        }
+        expect(session.cancel().ok).toBe(true);
+        settled();
+        expect(ann.run("redo").ok).toBe(true);
+        settled();
+        expect(JSON.stringify(shape(ann.doc.blocks))).toBe(expected);
+      }
+    }
+  });
 });
